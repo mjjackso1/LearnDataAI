@@ -35,7 +35,6 @@ with st.sidebar:
         label_visibility="collapsed",
     )
     st.divider()
-    st.caption("PROTOTYPE  /  UI ONLY")
 
 if page == "Overview":
     st.markdown('<p class="small-label">Workspace / Overview</p>', unsafe_allow_html=True)
