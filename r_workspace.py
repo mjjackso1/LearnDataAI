@@ -14,8 +14,8 @@ os.environ.setdefault("MPLBACKEND", "Agg")  # headless matplotlib
 import streamlit as st
 import matplotlib.pyplot as plt
 PROVIDERS = {
-    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"},  # swap for your model
-    #"Anthropic": {"env": "ANTHROPIC_API_KEY", "model": "claude-sonnet-5-5"},
+    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"},  
+
 }
 
 st.set_page_config(page_title="LLM Notebook", layout="wide")
