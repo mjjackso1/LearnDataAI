@@ -13,18 +13,13 @@ from review_agent import (DEFAULT_RUBRIC, analyze_evidence, evaluate_interpretat
 
 st.set_page_config(page_title="LearnDataAI", layout="wide")
 
-# Minimal styling: dark interface, simple typography, square controls.
+# Colors, radius, and the dark theme live in .streamlit/config.toml.
+# This CSS only adds what the theme cannot: typography and metric cards.
 st.markdown("""
 <style>
-.stApp {background: #0d1117; color: #e6edf3;}
-[data-testid="stSidebar"] {background: #151b23; border-right: 1px solid #30363d;}
 h1, h2, h3 {letter-spacing: -0.035em; font-weight: 600;}
 h1 {font-size: 2.2rem !important;}
 [data-testid="stMetric"] {background: #151b23; border: 1px solid #30363d; padding: 16px;}
-.stButton > button {border-radius: 4px; background: #2563eb; color: white; border: none;}
-.stButton > button:hover {background: #1d4ed8; color: white;}
-[data-testid="stFileUploader"], textarea, input {border-radius: 4px !important;}
-hr {border-color: #30363d;}
 .small-label {color: #8b949e; font-size: 0.82rem; letter-spacing: .08em; text-transform: uppercase;}
 </style>
 """, unsafe_allow_html=True)
@@ -53,6 +48,7 @@ if page == "Overview":
     st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
     st.write("**Coaching Agent** — Ask questions and receive guided hints.")
     st.write("**R Workspace** — Write R code and view results after backend integration.")
+    st.write("**Course Materials** — Upload course images and get them explained.")
 
 # Mack Jackson and Latonya Smith: connect review_agent.py here.
 elif page == "Review Agent":
@@ -71,7 +67,7 @@ elif page == "Review Agent":
         voice_input("review_interpretation", label="Record your interpretation")
         interpretation = st.text_area("Your interpretation", height=190, key="review_interpretation",
                                       placeholder="Describe the pattern, labels, and evidence...")
-        if st.button("Submit for review", use_container_width=True):
+        if st.button("Submit for review", type="primary", use_container_width=True):
             if not file or not interpretation.strip():
                 st.warning("Add a chart and an interpretation first.")
             else:
@@ -174,7 +170,7 @@ elif page == "Coaching Agent":
         review = None
 
     ask, explain = st.columns(2)
-    if ask.button("Ask coach", use_container_width=True):
+    if ask.button("Ask coach", type="primary", use_container_width=True):
         if not question.strip():
             st.warning("Enter a question first.")
         else:
@@ -217,7 +213,7 @@ elif page == "R Workspace":
     st.title("R Workspace")
     st.caption("Write R code here. Execution will be added by the coding-workspace developer.")
     code = st.text_area("Editor", value="data <- c(4, 7, 9, 12)\nmean(data)", height=280)
-    if st.button("Run code"):
+    if st.button("Run code", type="primary"):
         st.info("R execution is not connected yet. The code editor is ready for integration.")
     st.subheader("Output")
     st.code("Output will appear here after backend integration.", language="text")
