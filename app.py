@@ -2,6 +2,10 @@ import hashlib
 
 import streamlit as st
 
+from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
+from media import (chart_input, course_image_context, course_image_input, create_illustration,
+                   explain_attachment, explain_course_files, listen_button, show_illustration,
+                   voice_input)
 from review_agent import (DEFAULT_RUBRIC, analyze_evidence, evaluate_interpretation,
                           evidence_to_text)
 
@@ -64,7 +68,8 @@ elif page == "Review Agent":
             st.caption(f"Selected: {file.name}")
     with right:
         assignment = st.selectbox("Assignment type", ["Practice", "Graded work"])
-        interpretation = st.text_area("Your interpretation", height=190,
+        voice_input("review_interpretation", label="Record your interpretation")
+        interpretation = st.text_area("Your interpretation", height=190, key="review_interpretation",
                                       placeholder="Describe the pattern, labels, and evidence...")
         if st.button("Submit for review", use_container_width=True):
             if not file or not interpretation.strip():
@@ -121,6 +126,7 @@ elif page == "Review Agent":
                 rv = review["evaluation"]
                 st.metric("Review confidence", rv["confidence"].title())
                 st.write(rv["feedback"])
+                listen_button(rv["feedback"], key="review_feedback")
 
                 verdict_labels = {"supported": "✅ Supported", "contradicted": "❌ Contradicted",
                                   "unverifiable": "❔ Cannot be verified",
@@ -152,13 +158,58 @@ elif page == "Coaching Agent":
     st.markdown('<p class="small-label">Workspace / Coaching</p>', unsafe_allow_html=True)
     st.title("Coaching Agent")
     st.caption("Ask about charts, interpretations, and introductory data science concepts.")
-    question = st.text_area("Your question", placeholder="What does this scatterplot suggest?", height=130)
-    mode = st.selectbox("Response format", ["Guided hint", "Written explanation", "Practice question"])
-    if st.button("Ask coach"):
-        if question.strip():
-            st.info("Question captured. Connect the Coaching Agent to generate a response.")
-        else:
+    # Jamie: voice input must be drawn before the text box it fills.
+    voice_input("coach_question")
+    question = st.text_area("Your question", placeholder="What does this scatterplot suggest?",
+                            height=130, key="coach_question")
+    c1, c2 = st.columns(2)
+    mode = c1.selectbox("Response format", MODES)
+    assignment = c2.selectbox("Assignment type", ASSIGNMENT_TYPES, key="coach_assignment")
+
+    # Jamie: optional chart and course image for the coach to discuss.
+    evidence = chart_input()
+    course_image = course_image_input()
+    review = st.session_state.get("review_evaluation")
+    if not (evidence and review and review.get("file_key") == evidence.get("file_key")):
+        review = None
+
+    ask, explain = st.columns(2)
+    if ask.button("Ask coach", use_container_width=True):
+        if not question.strip():
             st.warning("Enter a question first.")
+        else:
+            with st.spinner("The coach is thinking..."):
+                answer = coach(question, mode, assignment, evidence_result=evidence,
+                               review_result=review,
+                               course_context=[course_image_context(course_image)]
+                               if course_image else None)
+            answer["request"] = question
+            st.session_state["coach_answer"] = answer
+            st.session_state.pop("coach_illustration", None)
+    if explain.button("Explain my chart / course image", use_container_width=True,
+                      disabled=not (evidence or course_image)):
+        with st.spinner("The coach is explaining..."):
+            answer = explain_attachment(evidence, course_image, assignment_type=assignment,
+                                        review_result=review)
+        st.session_state["coach_answer"] = answer
+        st.session_state.pop("coach_illustration", None)
+
+    answer = st.session_state.get("coach_answer")
+    if answer:
+        st.divider()
+        if answer["status"] != "ok":
+            st.error(answer["error"])
+        else:
+            st.caption(f"Response format: {answer['mode']}")
+            st.markdown(answer["response"])
+            listen_button(answer["response"], key="coach_answer")
+            # Jamie: example chart, created once per answer.
+            if "coach_illustration" not in st.session_state:
+                with st.spinner("Drawing an example chart..."):
+                    st.session_state["coach_illustration"] = create_illustration(
+                        answer.get("request") or "", answer["response"], answer["mode"],
+                        assignment, evidence_result=evidence)
+            show_illustration(st.session_state["coach_illustration"])
 
 # Corinthian Ewesuedo: connect r_workspace.py here.
 elif page == "R Workspace":
@@ -180,7 +231,6 @@ elif page == "Course Materials":
     files = st.file_uploader("Upload materials", type=["pdf", "txt", "docx", "pptx", "png", "jpg"],
                              accept_multiple_files=True)
     if files:
-        st.write("Selected files:")
-        for item in files:
-            st.write(f"- {item.name}")
+        # Jamie: explain course images; read images become available on the coach page.
+        explain_course_files(files, source)
         st.info("Files are selected in this session only; ChromaDB storage is not connected yet.")
