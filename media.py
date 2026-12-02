@@ -19,7 +19,7 @@ from coaching_agent import coach, effective_mode
 from review_agent import (MAX_IMAGE_SIDE, SUPPORTED_EXTENSIONS, analyze_evidence,
                           check_image_quality, get_model_name, get_openai_api_key, load_pages)
 
-no_key_message = ("OpenAI API key not configured. Set OPENAI_API_KEY in Streamlit"
+no_key_message = ("OpenAI API key not configured. Set OPENAI_API_KEY in Streamlit "
                   "secrets or as an environment variable.")
 
 def get_setting(name: str, default: str) -> str:
@@ -54,7 +54,7 @@ def _get_client(client):
     return OpenAI(api_key=api_key), None
 
 
-=============================================================================
+# ===========================================================================
 # PART 1 - AUDIO INPUT (speech-to-text)
 # ===========================================================================
 DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"
@@ -73,7 +73,7 @@ MAX_AUDIO_BYTES = 25 * 1024 * 1024  # OpenAI's upload limit for transcription
 MIN_AUDIO_BYTES = 1000              # Below this the clip is a fraction of a second
 
 # The course is taught in English. Fixing the language makes short clips more
-# accurate; set this to "None" to let the model detect the language instead.
+# accurate; set this to None to let the model detect the language instead.
 TRANSCRIPTION_LANGUAGE = "en"
 
 # A short vocabulary hint so course terms are spelled correctly
@@ -153,7 +153,7 @@ def transcribe_audio(audio_bytes: bytes, filename: str | None = "recording.wav",
                                                   "little closer to the microphone.")
     return _transcription_result(model, text=text)
 
-===========================================================================
+# =========================================================================
 # PART 2 - AUDIO OUTPUT (text-to-speech)
 # =========================================================================
 DEFAULT_TTS_MODEL = "gpt-4o-mini-tts"
@@ -270,7 +270,7 @@ def synthesize_speech(text: str, voice: str | None = None, client=None,
                                                   "Please try again.")
     return _speech_result(model, voice, audio=audio, truncated=truncated)
 
-=============================================================================
+#============================================================================
 # PART 3 - VISUALIZATION INPUT (chart or R output -> evidence for the chatbot)
 # ===========================================================================
 def analyze_chart_upload(file_bytes: bytes, filename: str, mime_type: str | None = None,
@@ -293,7 +293,7 @@ def evidence_brief(result: dict | None) -> str:
     title = f' "{ev["title"]}"' if ev.get("title") else ""
     return f"{kind}{title}, {ev['overall_confidence']} confidence"
 
-=============================================================================
+#============================================================================
 # PART 4 - VISUALIZATION OUTPUT (example charts drawn for the student)
 # ===========================================================================
 ILLUSTRATIONS_IN_GRADED_WORK = False
@@ -1182,7 +1182,7 @@ plan = plan_illustration(question, coach_response, mode, assignment_type,
         return _illustration_result(model, error=f"The example chart could not be drawn: {exc}")
     return _illustration_result(model, image=image, spec=normalize_spec(spec, mode))
 
-=============================================================================
+# ===========================================================================
 # PART 5 - IMAGE EXPLANATIONS (uploaded files and course images)
 # ===========================================================================
 COURSE_IMAGE_EXTENSIONS = set(SUPPORTED_EXTENSIONS)  # png, jpg, jpeg, pdf
@@ -1435,7 +1435,7 @@ def explain_attachment(evidence_result: dict | None = None,
     result["request"] = "Explain " + " and ".join(names)
     return result
 
-=============================================================================
+# ===========================================================================
 # PART 6 - STREAMLIT UI HELPERS (called from app.py)
 # ===========================================================================
 COURSE_IMAGES_KEY = "course_images"              # {file_key: describe_course_image result}
