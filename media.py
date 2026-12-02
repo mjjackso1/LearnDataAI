@@ -1499,3 +1499,209 @@ def _show_evidence_details(result: dict) -> None:
 
     with st.expander("What the coach can read from this file"):
         st.code(evidence_to_text(result), language="text")
+
+def chart_input(key: str = "coach_chart",
+                label: str = "Chart or R output for the coach (optional)") -> dict | None:
+    """Let the student give the chatbot a chart: none, the one already analyzed
+    on the Review Agent page, or a new upload.
+    Input:  a widget key prefix and the label for the choice.
+    Output: an EVIDENCE CONTRACT dict (status "ok") ready for
+            coach(evidence_result=...), or None when there is no usable chart.
+            Errors are shown on the page.
+    Do not call this inside an st.expander: it draws its own expander."""
+    import streamlit as st
+
+    choice = st.radio(label, CHART_SOURCES, horizontal=True, key=f"{key}_source")
+    if choice == CHART_SOURCES[0]:
+        return None
+
+    if choice == CHART_SOURCES[1]:
+        # app.py stores the Review Agent's evidence here after "Submit for review".
+        result = st.session_state.get("review_evidence")
+        if not result or result.get("status") != "ok":
+            st.info("No chart has been analyzed on the Review Agent page yet. "
+                    "Submit one there, or choose \"Upload a chart\".")
+            return None
+        st.caption(f"Using **{result['source']['filename']}**: {evidence_brief(result)}.")
+        _show_evidence_details(result)
+        return result
+
+  upload = st.file_uploader("Chart or R output", type=["png", "jpg", "jpeg", "pdf"],
+                                key=f"{key}_file")
+  if upload is None:
+          return None
+      data = upload.getvalue()
+  if (upload.type or "").startswith("image/"):
+          st.image(data, caption=upload.name)
+  
+  digest = file_key(data)
+  state_key = f"{key}_evidence"
+  cached = st.session_state.get(state_key)
+  if cached and cached.get("file_key") != digest:
+        cached = None  # A different file was uploaded.
+  if cached and cached["status"] != "ok":
+          # Show the last error without calling the API again on every rerun.
+          st.error(cached["error"])
+          if not st.button("Try reading the file again", key=f"{key}_retry"):
+              return None
+          cached = None
+      if cached is None:
+          with st.spinner("Reading your chart..."):
+              cached = analyze_chart_upload(data, upload.name, upload.type)
+          st.session_state[state_key] = cached
+          if cached["status"] != "ok":
+              st.error(cached["error"])
+              return None
+
+  st.caption(f"Chart read: {evidence_brief(cached)}.")
+      if cached["evidence"]["overall_confidence"] == "low":
+          st.warning("Parts of this file were hard to read, so the coach will treat those "
+                     "details as unverified. A clearer, larger image will help.")
+      _show_evidence_details(cached)
+      return cached
+
+def course_image_input(key: str = "coach_course_image",
+                       label: str = "Course image to discuss (optional)") -> dict | None:
+    """Pick one of the course images already read on the Course Materials page.
+    Input:  a widget key and label.
+    Output: a COURSE IMAGE CONTRACT dict (status "ok"), or None. Pass it to
+            coach(course_context=[course_image_context(result)]) or to
+            explain_attachment(course_image_result=...)."""
+    import streamlit as st
+
+    images = {digest: result for digest, result in st.session_state.get(COURSE_IMAGES_KEY, {}).items()
+              if result.get("status") == "ok"}
+    if not images:
+        st.caption("To discuss a course image here, select **Explain this image** on the "
+                   "Course Materials page first.")
+        return None
+    options = [None] + list(images)
+    choice = st.selectbox(label, options, key=key, format_func=lambda digest: "None" if digest is None
+                          else f"{images[digest]['source']['filename']} "
+                               f"({images[digest]['source']['label']})")
+    if choice is None:
+        return None
+    st.caption(f"Course image: {course_image_brief(images[choice])}.")
+    return images[choice]
+
+def explain_course_files(files, source_label: str, key: str = "course_files") -> None:
+    """Show an "Explain this image" button for every PNG, JPG, or PDF in a list of uploads.
+    Input:
+        files: the list from st.file_uploader(..., accept_multiple_files=True).
+        source_label: "Instructor materials" or "Personal notes" (shown to the coach).
+        key:          widget key prefix.
+    On click, the file is read with describe_course_image (once per file),
+    explained by the coach, and shown with a Listen button. Each read image is
+    kept in st.session_state[COURSE_IMAGES_KEY] for course_image_input()."""
+    import streamlit as st
+
+    images = st.session_state.setdefault(COURSE_IMAGES_KEY, {})
+    explanations = st.session_state.setdefault(COURSE_EXPLANATIONS_KEY, {})
+    skipped, seen = [], set()
+    for upload in files or []:
+        name = upload.name or ""
+        extension = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        if extension not in COURSE_IMAGE_EXTENSIONS:
+            skipped.append(name)
+            continue
+        data = upload.getvalue()
+        digest = file_key(data)
+        if digest in seen:  # Same file uploaded twice: show it once (widget keys use the hash).
+            continue
+        seen.add(digest)
+        with st.container(border=True):
+            st.markdown(f"**{name}**")
+            if (upload.type or "").startswith("image/"):
+                st.image(data, width=360)
+            if st.button("Explain this image", key=f"{key}_explain_{digest[:16]}"):
+                described = images.get(digest)
+                if not described or described["status"] != "ok":  # Read once; retry after errors.
+                    with st.spinner("Reading the image..."):
+                        described = describe_course_image(data, name, upload.type, source_label)
+                    images[digest] = described
+                if described["status"] == "ok":
+                    with st.spinner("The coach is explaining the image..."):
+                        explanations[digest] = explain_attachment(course_image_result=described)
+                else:
+                    explanations[digest] = {"status": "error", "error": described["error"]}
+
+            explanation = explanations.get(digest)
+            if not explanation:
+                continue
+            if explanation["status"] != "ok":
+                st.error(explanation["error"])
+                continue
+            if images[digest]["description"]["overall_confidence"] == "low":
+                st.warning("Parts of this image were hard to read, so the explanation leaves "
+                           "them out. A clearer, larger image will help.")
+            st.markdown(explanation["response"])
+            listen_button(explanation["response"], key=f"{key}_listen_{digest[:16]}")
+    if skipped:
+        st.caption("Image explanations work for PNG, JPG, and PDF files. Not explained: "
+                   + ", ".join(skipped))
+
+def listen_button(text: str, key: str, label: str = "\U0001F50A Listen",
+                  voice: str | None = None, autoplay: bool = False) -> dict | None:
+    """A button that reads text aloud, then an audio player.
+    Input:
+        text:     what to read (Markdown is cleaned up by prepare_text_for_speech).
+        key:      a unique widget key prefix for this text's place on the page.
+        label:    button text.
+        voice:    optional voice override.
+        autoplay: create and play the audio without a click (for a "read
+                  answers aloud" setting). Audio is still only created once.
+    Output:
+        the SPEECH CONTRACT dict once audio exists (or failed), else None."""
+    import streamlit as st
+
+    spoken, _ = prepare_text_for_speech(text or "")
+    if not spoken:
+        return None
+    voice = voice or get_setting("OPENAI_TTS_VOICE", DEFAULT_TTS_VOICE)
+    digest = file_key(f"{voice}\n{spoken}".encode("utf-8"))
+    state_key = f"{key}_speech"
+    stored = st.session_state.get(state_key)
+    if stored and stored["digest"] != digest:
+        stored = None  # The text changed, so the old audio no longer matches.
+
+    play_now = False
+    if stored is None or stored["result"]["status"] != "ok":
+        failed_before = stored is not None
+        slot = st.empty()  # Holds the button so it can disappear once audio exists.
+        clicked = slot.button("Try the audio again" if failed_before else label,
+                              key=f"{key}_listen")
+        if clicked or (autoplay and not failed_before):
+            with st.spinner("Creating audio..."):
+                result = synthesize_speech(text, voice=voice)
+            stored = {"digest": digest, "result": result}
+            st.session_state[state_key] = stored
+            if result["status"] == "ok":
+                slot.empty()
+                play_now = True
+    if stored is None:
+        return None
+
+    result = stored["result"]
+    if result["status"] != "ok":
+        st.error(result["error"])
+        return result
+    # Autoplay only right after the audio is created; later reruns just show the player.
+    st.audio(result["audio"], format=result["mime_type"], autoplay=play_now)
+    if result["truncated"]:
+        st.caption("This answer is long, so only the first part is read aloud.")
+    return result
+
+def show_illustration(result: dict | None) -> None:
+    """Show the example chart from create_illustration, or a short note when
+    there is none (graded work) or it failed. Shows nothing when no chart was needed."""
+    import streamlit as st
+
+    if not result:
+        return
+    if result["status"] != "ok":
+        st.caption(f"Example chart unavailable: {result['error']}")
+    elif result.get("image"):
+        # Capped width so the example supports the answer instead of filling a wide screen.
+        st.image(result["image"], caption=result["spec"]["caption"], width=ILLUSTRATION_WIDTH_PX)
+    elif result.get("note"):
+        st.caption(result["note"])
