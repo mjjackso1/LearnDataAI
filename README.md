@@ -1,6 +1,6 @@
 # LearnDataAI
 
-Evidence checking learning assistant for Introduction to Data Science. Existing Streamlit UI by Mera Singh; backend implementation is assigned below.
+Evidence checking learning assistant for Introduction to Data Science. Streamlit UI by Mera Singh; backend modules by the team members listed below.
 
 Live app: https://learndataai.streamlit.app
 
@@ -11,17 +11,17 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The Review Agent needs an OpenAI API key (see below). The other pages run without one.
+The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview and R Workspace pages run without one.
 
 ## Team and status
 
 | File | Owner | Due | Status |
 | --- | --- | --- | --- |
-| app.py | Mera Singh | Nov 30 | UI complete; Review Agent connected |
-| r_workspace.py | Corinthian Ewesuedo | Nov 30 | Placeholder |
+| app.py | Mera Singh | Nov 30 | UI complete; Review Agent, Coaching Agent, and media features connected |
+| r_workspace.py | Corinthian Ewesuedo | Nov 30 | In progress; not yet connected to app.py |
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
-| coaching_agent.py | Lakeitha Beal | Dec 1 | Placeholder |
-| media.py | Jamie Sterling | Dec 2 | Placeholder |
+| coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
+| media.py | Jamie Sterling | Dec 2 | Implemented and connected |
 | course_materials.py | Shared coordination | Dec 2 | Placeholder |
 | tests/README.md | All members | Dec 4 | Not started |
 
@@ -31,7 +31,10 @@ Locally, create `.streamlit/secrets.toml` (already in `.gitignore`):
 
 ```toml
 OPENAI_API_KEY = "your-key"
-# OPENAI_MODEL = "gpt-5.4-mini"   # optional override
+# OPENAI_MODEL = "gpt-5.4-mini"                 # optional: chat/vision model
+# OPENAI_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"  # optional: speech-to-text
+# OPENAI_TTS_MODEL = "gpt-4o-mini-tts"          # optional: text-to-speech
+# OPENAI_TTS_VOICE = "coral"                    # optional: read-aloud voice
 ```
 
 On Streamlit Community Cloud, add the same lines under the app's **Settings → Secrets**. An `OPENAI_API_KEY` environment variable also works. Keep API keys in Streamlit secrets or environment variables, never in Git.
@@ -55,12 +58,41 @@ The student uploads a chart or R output (PNG, JPG, JPEG, or PDF), writes an inte
 - Claims that depend on unreadable parts of the file are never marked wrong. Review confidence is never higher than the evidence confidence.
 - Uses `DEFAULT_RUBRIC` until instructor rubrics come from Course Materials.
 
+Students can also record their interpretation with the microphone instead of typing it (it is transcribed into the box for them to check), and select **Listen** to hear the feedback read aloud.
+
 The page shows both results under **Evidence** and **Interpretation review**. Resubmitting the same file with a new interpretation reuses the evidence and only reruns the review.
 
 **Known limitations**
 
 - Very blurry or tiny images can't be read reliably. The app flags them and asks for a clearer upload.
 - Model output varies between runs, and the review can occasionally misjudge a claim. Treat its feedback as guidance, not a grade.
+
+## Coaching Agent
+
+The student asks a question (typed or recorded), picks a response format and assignment type, and selects **Ask coach**. `coaching_agent.py` answers with `coach(question, mode, assignment_type, evidence_result, review_result, rubric, course_context)`.
+
+- **Response formats**: Guided hint (leading questions, no answer), Written explanation (3 to 5 numbered steps), or Practice question (a new question, no answer).
+- **Graded work** always gets a guided hint, whatever format was requested, and the coach never writes the interpretation for the student.
+- **Attachments** (optional): a chart, either the one already analyzed on the Review Agent page or a new upload, and a course image explained on the Course Materials page. When the attached chart matches the Review Agent upload, its interpretation review is passed to the coach as well.
+- **Explain my chart / course image** asks the coach to explain the attachments directly, without a typed question.
+- Answers come with a **Listen** button and, when it helps, an example chart drawn with matplotlib. Example charts are off for graded work so they cannot give away an answer.
+- The coach answers only from the evidence and material it is given and never states details the evidence lists as unreadable.
+
+## Media (`media.py`)
+
+Shared audio and image features used by the agent pages. Every function returns a result dict with `status` and `error` instead of raising.
+
+| Feature | Functions | Notes |
+| --- | --- | --- |
+| Speech-to-text | `transcribe_audio`, `voice_input` | Microphone recorder (Streamlit 1.40+), falls back to an audio file upload. Max 25 MB. |
+| Text-to-speech | `synthesize_speech`, `listen_button` | Cleans up Markdown before reading. Long answers are cut at 4,096 characters. |
+| Chart input for the coach | `analyze_chart_upload`, `chart_input` | Reuses `analyze_evidence`; results are cached per file. |
+| Example charts | `create_illustration`, `show_illustration` | The model picks a chart template and labels; the chart is drawn locally from synthetic data. Labels that match the student's own file are replaced so the example does not reproduce their chart. |
+| Course image explanations | `describe_course_image`, `explain_attachment`, `explain_course_files`, `course_image_input` | PNG, JPG, JPEG, and PDF. Images explained on Course Materials become available on the Coaching Agent page. |
+
+## Course Materials
+
+Students choose **Instructor materials** or **Personal notes** and upload files. Each PNG, JPG, JPEG, or PDF gets an **Explain this image** button that reads the image and shows the coach's explanation with a **Listen** button. Uploads are kept for the current session only; ChromaDB storage (`course_materials.py`) is not connected yet.
 
 ## Schedule
 

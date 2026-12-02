@@ -153,7 +153,7 @@ elif page == "Review Agent":
                             st.markdown(f"- **{score['criterion']}**: "
                                         f"{score['rating'].replace('_', ' ')}. {score['comment']}")
 
-# Lakeitha Beal: connect coaching_agent.py here.
+# Lakeitha Beal: coaching_agent.py. Jamie Sterling: media.py voice, attachments, audio, example charts.
 elif page == "Coaching Agent":
     st.markdown('<p class="small-label">Workspace / Coaching</p>', unsafe_allow_html=True)
     st.title("Coaching Agent")
@@ -222,7 +222,7 @@ elif page == "R Workspace":
     st.subheader("Output")
     st.code("Output will appear here after backend integration.", language="text")
 
-# Team: coordinate course retrieval. Jamie Sterling: connect media.py to agent pages.
+# Team: coordinate course retrieval (course_materials.py). Jamie Sterling: media.py image explanations.
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
     st.title("Course Materials")
