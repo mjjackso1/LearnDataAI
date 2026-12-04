@@ -2,6 +2,7 @@ import hashlib
 
 import streamlit as st
 
+
 from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
@@ -30,7 +31,7 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "Workspace",
-        ["Overview", "Review Agent", "Coaching Agent", "R Workspace", "Course Materials"],
+        ["Overview", "Review Agent", "Coaching Agent", "Python Workspace", "Course Materials"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -42,12 +43,12 @@ if page == "Overview":
     st.divider()
     a, b, c = st.columns(3)
     a.metric("Agents", "02")
-    b.metric("Workspace", "R")
+    b.metric("Workspace", "Python")
     c.metric("Status", "Prototype")
     st.subheader("Start here")
     st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
     st.write("**Coaching Agent** — Ask questions and receive guided hints.")
-    st.write("**R Workspace** — Write R code and view results after backend integration.")
+    st.write("**Python Workspace** — Write R code and view results after backend integration.")
     st.write("**Course Materials** — Upload course images and get them explained.")
 
 # Mack Jackson and Latonya Smith: connect review_agent.py here.
@@ -207,17 +208,35 @@ elif page == "Coaching Agent":
                         assignment, evidence_result=evidence)
             show_illustration(st.session_state["coach_illustration"])
 
-# Corinthian Ewesuedo: connect r_workspace.py here.
-elif page == "R Workspace":
-    st.markdown('<p class="small-label">Workspace / R</p>', unsafe_allow_html=True)
-    st.title("R Workspace")
-    st.caption("Write R code here. Execution will be added by the coding-workspace developer.")
-    code = st.text_area("Editor", value="data <- c(4, 7, 9, 12)\nmean(data)", height=280)
-    if st.button("Run code", type="primary"):
-        st.info("R execution is not connected yet. The code editor is ready for integration.")
-    st.subheader("Output")
-    st.code("Output will appear here after backend integration.", language="text")
 
+# Corinthian Ewesuedo: Python Workspace integration.
+elif page == "Python Workspace":
+    st.markdown(
+        '<p class="small-label">Workspace / Python</p>',
+        unsafe_allow_html=True
+    )
+    st.title("Python Workspace")
+    st.caption("Write Python code and view your results.")
+
+    code = st.text_area(
+        "Editor",
+        value="print('Hello, LearnDataAI!')",
+        height=280,
+        key="python_editor"
+    )
+
+    if st.button("Run code", type="primary"):
+        st.session_state["workspace_run_requested"] = True
+
+    st.subheader("Output")
+
+    if st.session_state.get("workspace_run_requested"):
+        st.info("Python execution is awaiting backend integration.")
+    else:
+        st.code(
+            "Output will appear here after integration.",
+            language="text"
+        )
 # Team: coordinate course retrieval (course_materials.py). Jamie Sterling: media.py image explanations.
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
