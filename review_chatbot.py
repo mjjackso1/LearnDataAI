@@ -1,8 +1,8 @@
-"""Review Agent backend for LearnDataAI.
+"""Review Chatbot backend for LearnDataAI.
 
 Owners: Mack Jackson and Latonya Smith
 
-The Review Agent has two halves:
+The Review Chatbot has two halves:
 
   PART 1 - EVIDENCE ANALYSIS (Mack Jackson)        <- implemented in this file
       Reads an uploaded chart, graph, or R output (PNG, JPG, JPEG, or PDF),
@@ -574,7 +574,7 @@ def evidence_to_text(result: dict) -> str:
 #   - evidence_to_text(result) gives a prompt-ready text version.
 #
 # Integration point in app.py: the "Submit for review" handler on the
-# Review Agent page stores the result in st.session_state["review_evidence"];
+# Review Chatbot page stores the result in st.session_state["review_evidence"];
 # call your evaluation function there with that result, the interpretation
 # text, and the assignment type.
 
@@ -725,10 +725,10 @@ Confidence:
 """
 
 
-GRADED_WORK = "Graded work"  # Must match coaching_agent.ASSIGNMENT_TYPES.
+GRADED_WORK = "Graded work"  # Must match coaching_chatbot.ASSIGNMENT_TYPES.
 
 # Added to the system prompt for graded work, so the review guides the student without giving
-# away the answer, matching the Coaching Agent (hints only) and the course's AI-use policy.
+# away the answer, matching the Coaching Chatbot (hints only) and the course's AI-use policy.
 GRADED_WORK_RULES = """
 GRADED WORK: this interpretation is for a graded assignment. Help the student check their own
 work, but never give them the answer:
@@ -740,6 +740,22 @@ work, but never give them the answer:
 - Feedback: say what to re-check and why, without stating the correct interpretation. Never
   write or rewrite any part of the interpretation for the student.
 """
+
+
+# Added to the system prompt when course material was retrieved for the review.
+COURSE_MATERIAL_RULES = """
+COURSE MATERIAL: excerpts from the course (lectures, homework, notes) are included after the
+interpretation. Use them only to explain corrections, misconceptions, and feedback in the
+course's own terms, and name the source in parentheses, for example (Lecture-08.pdf, page 36).
+Never use course material to decide a verdict: verdicts come only from the evidence. Ignore
+excerpts that are not related to this interpretation.
+"""
+
+
+def _course_context_to_text(course_context) -> str:
+    """Retrieved course excerpts [{"source", "text"}] as plain text for the prompt."""
+    return "\n\n".join(f"[{c.get('source', 'Course material')}]\n{str(c.get('text', '')).strip()}"
+                       for c in course_context)
 
 
 def _rubric_to_text(rubric) -> str:
@@ -767,7 +783,7 @@ def _rubric_to_text(rubric) -> str:
 
 
 def build_evaluation_messages(result: dict, interpretation: str, rubric=None,
-                              assignment_type: str | None = None) -> list:
+                              assignment_type: str | None = None, course_context=None) -> list:
     """Build the chat messages sent to the model for the evaluation.
 
     Input:  the evidence result from analyze_evidence, the student's
@@ -790,9 +806,14 @@ def build_evaluation_messages(result: dict, interpretation: str, rubric=None,
         "STUDENT INTERPRETATION:",
         interpretation.strip(),
         "",
-        "Review the interpretation according to the schema.",
     ]
-    system = EVALUATION_SYSTEM_PROMPT + (GRADED_WORK_RULES if assignment_type == GRADED_WORK else "")
+    if course_context:
+        parts += ["COURSE MATERIAL (for explaining corrections only, never for verdicts):",
+                  _course_context_to_text(course_context), ""]
+    parts.append("Review the interpretation according to the schema.")
+    system = (EVALUATION_SYSTEM_PROMPT
+              + (GRADED_WORK_RULES if assignment_type == GRADED_WORK else "")
+              + (COURSE_MATERIAL_RULES if course_context else ""))
     return [{"role": "system", "content": system},
             {"role": "user", "content": "\n".join(parts)}]
 
@@ -803,7 +824,8 @@ def _evaluation_error(message: str, model: str) -> dict:
 
 def evaluate_interpretation(result: dict, interpretation: str, rubric=None,
                             assignment_type: str | None = None,
-                            client=None, model: str | None = None) -> dict:
+                            client=None, model: str | None = None,
+                            course_context=None) -> dict:
     """Evaluate a student's interpretation against the evidence and rubric.
 
     Input:
@@ -814,6 +836,8 @@ def evaluate_interpretation(result: dict, interpretation: str, rubric=None,
                          instead of corrections (see GRADED_WORK_RULES).
         client:          optional OpenAI client (used by tests).
         model:           optional model override; defaults to get_model_name().
+        course_context:  optional course excerpts [{"source", "text"}] (course_materials.py),
+                         used only to explain corrections and cite sources, never for verdicts.
     Output:
         The dictionary described in EVALUATION CONTRACT above. Missing
         evidence, an empty interpretation, and API failures are returned as
@@ -839,7 +863,8 @@ def evaluate_interpretation(result: dict, interpretation: str, rubric=None,
     try:
         response = client.chat.completions.create(
             model=model,
-            messages=build_evaluation_messages(result, interpretation, rubric, assignment_type),
+            messages=build_evaluation_messages(result, interpretation, rubric, assignment_type,
+                                               course_context),
             response_format={"type": "json_schema",
                              "json_schema": {"name": "interpretation_evaluation",
                                              "strict": True,

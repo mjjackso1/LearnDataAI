@@ -15,8 +15,8 @@ from matplotlib.colors import LinearSegmentedColormap, to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
-from coaching_agent import coach, effective_mode
-from review_agent import (MAX_IMAGE_SIDE, SUPPORTED_EXTENSIONS, analyze_evidence,
+from coaching_chatbot import coach, effective_mode
+from review_chatbot import (MAX_IMAGE_SIDE, SUPPORTED_EXTENSIONS, analyze_evidence,
                           check_image_quality, get_model_name, get_openai_api_key, load_pages)
 
 no_key_message = ("OpenAI API key not configured. Set OPENAI_API_KEY in Streamlit "
@@ -26,7 +26,7 @@ def get_setting(name: str, default: str) -> str:
     """Read an optional setting from the environment, then Streamlit secrets.
     Input:  the setting name (e.g. "OPENAI_TTS_VOICE") and a default value.
     Output: the configured value, or the default when it is not set.
-    Same lookup order as review_agent.get_model_name()."""
+    Same lookup order as review_chatbot.get_model_name()."""
     value = os.environ.get(name)
     if not value:
         try:
@@ -38,7 +38,7 @@ def get_setting(name: str, default: str) -> str:
 
 def file_key(data: bytes) -> str:
     """SHA-256 of some bytes. app.py uses the same hash as "file_key" for uploads,
-    so a chart analyzed on the Review Agent page can be matched on the coach page."""
+    so a chart analyzed on the Review Chatbot page can be matched on the coach page."""
     return hashlib.sha256(data).hexdigest()
 
 def _get_client(client):
@@ -285,8 +285,8 @@ def synthesize_speech(text: str, voice: str | None = None, client=None,
 def analyze_chart_upload(file_bytes: bytes, filename: str, mime_type: str | None = None,
                          client=None, model: str | None = None) -> dict:
     """Read a chart or R output for the chatbot.
-    Input:  the same arguments as review_agent.analyze_evidence.
-    Output: the EVIDENCE CONTRACT dict from review_agent.py, plus "file_key".
+    Input:  the same arguments as review_chatbot.analyze_evidence.
+    Output: the EVIDENCE CONTRACT dict from review_chatbot.py, plus "file_key".
             Errors come back as status "error" (analyze_evidence never raises)."""
     result = analyze_evidence(file_bytes, filename, mime_type, client=client, model=model)
     result["file_key"] = file_key(file_bytes) if file_bytes else None
@@ -305,8 +305,8 @@ def evidence_brief(result: dict | None) -> str:
 # PART 4 - VISUALIZATION OUTPUT (example charts drawn for the student)
 # ===========================================================================
 ILLUSTRATIONS_IN_GRADED_WORK = False
-PRACTICE_MODE = "Practice question"       # Must match coaching_agent.MODES.
-GRADED_WORK = "Graded work"               # Must match coaching_agent.ASSIGNMENT_TYPES.
+PRACTICE_MODE = "Practice question"       # Must match coaching_chatbot.MODES.
+GRADED_WORK = "Graded work"               # Must match coaching_chatbot.ASSIGNMENT_TYPES.
 FOOTNOTE = "Example drawn with made-up data. It is not your file."
 PRACTICE_TITLE = "Practice chart"
 PRACTICE_CAPTION = "Made-up data for the practice question. Look closely before you answer."
@@ -1241,7 +1241,7 @@ Rules:
 - summary: 2-4 neutral sentences describing what the image shows."""
 
 def _page_data_url(image) -> str:
-    """Downscale (same limit as review_agent.py) and encode a page as a base64 PNG data URL."""
+    """Downscale (same limit as review_chatbot.py) and encode a page as a base64 PNG data URL."""
     image = image.copy()
     image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE))
     buffer = io.BytesIO()
@@ -1278,7 +1278,7 @@ def apply_course_image_safeguards(description: dict, quality_checks: list) -> di
         - if any page was flagged "possibly_blurry", the title and all
           visible_text move to unreadable_elements marked "unverified", and
           the summary starts with a warning. Elements and key points are kept.
-    These match review_agent.apply_quality_safeguards."""
+    These match review_chatbot.apply_quality_safeguards."""
   
     description["visible_text"] = [text for text in description["visible_text"]
                                    if text.strip().lower() not in _PLACEHOLDER_TEXT]
@@ -1314,7 +1314,7 @@ def describe_course_image(file_bytes: bytes, filename: str, mime_type: str | Non
         "source": {"filename", "label", "file_kind" ("image", "pdf", or None),
                    "pages_analyzed", "pdf_text"}.
         "local_quality_checks": one blur/resolution check per page, in the same
-                   format as review_agent.py.
+                   format as review_chatbot.py.
         "description": None on error, else the fields of COURSE_IMAGE_SCHEMA:
                    image_type, title, visible_text, elements, key_points,
                    unreadable_elements, overall_confidence, summary.
@@ -1433,7 +1433,7 @@ def explain_attachment(evidence_result: dict | None = None,
         course_image_result: a course image read by describe_course_image (or None).
         mode:                response format; default EXPLAIN_MODE.
         assignment_type:     "Practice" or "Graded work" (graded -> hint only).
-        review_result:       the Review Agent's evaluation of the same upload, if any.
+        review_result:       the Review Chatbot's evaluation of the same upload, if any.
         client, model:       optional overrides (tests).
     Output:
         the coach() result {"status", "error", "response", "mode", "model"},
@@ -1513,12 +1513,12 @@ def voice_input(target_key: str, label: str = "Record your question",
     st.caption("Transcribed into the box below. Check it and edit it before you submit.")
     return result["text"]
 
-CHART_SOURCES = ["No chart", "Use my Review Agent chart", "Upload a chart"]
+CHART_SOURCES = ["No chart", "Use my Review Chatbot chart", "Upload a chart"]
 ILLUSTRATION_WIDTH_PX = 760
 
 def _show_evidence_details(result: dict) -> None:
     import streamlit as st
-    from review_agent import evidence_to_text
+    from review_chatbot import evidence_to_text
 
     with st.expander("What the coach can read from this file"):
         st.code(evidence_to_text(result), language="text")
@@ -1526,10 +1526,10 @@ def _show_evidence_details(result: dict) -> None:
 def chart_input(key: str = "coach_chart",
                 label: str = "Chart or R output for the coach (optional)") -> dict | None:
     """Let the student give the chatbot a chart: none, the one already analyzed
-    on the Review Agent page, or a new upload.
+    on the Review Chatbot page, or a new upload.
     Input:  a widget key prefix and the label for the choice.
     Output: an analyze_chart_upload() result with status "ok" (the EVIDENCE
-            CONTRACT in review_agent.py, plus "file_key"), ready for
+            CONTRACT in review_chatbot.py, plus "file_key"), ready for
             coach(evidence_result=...), or None when there is no usable chart.
             Errors are shown on the page.
     Do not call this inside an st.expander: it draws its own expander."""
@@ -1540,10 +1540,10 @@ def chart_input(key: str = "coach_chart",
         return None
 
     if choice == CHART_SOURCES[1]:
-        # app.py stores the Review Agent's evidence here after "Submit for review".
+        # app.py stores the Review Chatbot's evidence here after "Submit for review".
         result = st.session_state.get("review_evidence")
         if not result or result.get("status") != "ok":
-            st.info("No chart has been analyzed on the Review Agent page yet. "
+            st.info("No chart has been analyzed on the Review Chatbot page yet. "
                     "Submit one there, or choose \"Upload a chart\".")
             return None
         st.caption(f"Using **{result['source']['filename']}**: {evidence_brief(result)}.")

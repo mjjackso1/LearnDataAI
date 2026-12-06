@@ -13,7 +13,7 @@ import streamlit as st
 from openai import OpenAI
 
 import browser_runtime
-from review_agent import get_model_name, get_openai_api_key
+from review_chatbot import get_model_name, get_openai_api_key
 
 @st.cache_resource
 def get_openai_client(api_key):

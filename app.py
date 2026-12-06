@@ -3,12 +3,12 @@ import hashlib
 import streamlit as st
 
 import course_materials
-from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
+from coaching_chatbot import ASSIGNMENT_TYPES, MODES, coach
 from code_workspace import render_workspace
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
                    voice_input)
-from review_agent import (DEFAULT_RUBRIC, analyze_evidence, evaluate_interpretation,
+from review_chatbot import (DEFAULT_RUBRIC, analyze_evidence, evaluate_interpretation,
                           evidence_to_text)
 
 # UI owner: Mera Singh. Backend integration points are marked below.
@@ -33,7 +33,7 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "Workspace",
-        ["Overview", "Review Agent", "Coaching Agent", "Code Workspace", "Course Materials"],
+        ["Overview", "Review Chatbot", "Coaching Chatbot", "Code Workspace", "Course Materials"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -44,19 +44,19 @@ if page == "Overview":
     st.write("Review visualizations, practice interpretations, and work through R concepts in one place.")
     st.divider()
     a, b, c = st.columns(3)
-    a.metric("Agents", "02")
+    a.metric("Chatbots", "02")
     b.metric("Workspace", "R + Python")
     c.metric("Status", "Prototype")
     st.subheader("Start here")
-    st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
-    st.write("**Coaching Agent** — Ask questions and receive guided hints.")
+    st.write("**Review Chatbot** — Submit a chart and your interpretation for evidence-based review.")
+    st.write("**Coaching Chatbot** — Ask questions and receive guided hints.")
     st.write("**Code Workspace** — Run R and Python in notebook cells, with AI help for errors.")
     st.write("**Course Materials** — Add your own notes and files for the coach, and get course images explained.")
 
-# Mack Jackson and Latonya Smith: review_agent.py (evidence analysis and interpretation review).
-elif page == "Review Agent":
+# Mack Jackson and Latonya Smith: review_chatbot.py (evidence analysis and interpretation review).
+elif page == "Review Chatbot":
     st.markdown('<p class="small-label">Workspace / Review</p>', unsafe_allow_html=True)
-    st.title("Review Agent")
+    st.title("Review Chatbot")
     st.caption("Submit a chart or R output and explain what you think it shows.")
     left, right = st.columns([1, 1], gap="large")
     with left:
@@ -86,9 +86,14 @@ elif page == "Review Agent":
                 # Latonya: interpretation evaluation against the evidence and rubric.
                 if cached["status"] == "ok":
                     with st.spinner("Reviewing your interpretation..."):
-                        review = evaluate_interpretation(cached, interpretation,
-                                                         DEFAULT_RUBRIC, assignment)
+                        # RAG: course excerpts related to the interpretation and the chart
+                        hits = course_materials.retrieve(
+                            f"{interpretation}\n{cached['evidence'].get('summary') or ''}")
+                        review = evaluate_interpretation(
+                            cached, interpretation, DEFAULT_RUBRIC, assignment,
+                            course_context=course_materials.as_course_context(hits) or None)
                     review["file_key"], review["assignment"] = file_key, assignment
+                    review["sources"] = hits
                     st.session_state["review_evaluation"] = review
 
     # Mack: show the extracted evidence for the current upload.
@@ -126,6 +131,7 @@ elif page == "Review Agent":
                 st.metric("Review confidence", rv["confidence"].title())
                 st.write(rv["feedback"])
                 listen_button(rv["feedback"], key="review_feedback")
+                course_materials.show_sources(review.get("sources"))
 
                 verdict_labels = {"supported": "✅ Supported", "contradicted": "❌ Contradicted",
                                   "unverifiable": "❔ Cannot be verified",
@@ -153,10 +159,10 @@ elif page == "Review Agent":
                             st.markdown(f"- **{score['criterion']}**: "
                                         f"{score['rating'].replace('_', ' ')}. {score['comment']}")
 
-# Lakeitha Beal: coaching_agent.py. Jamie Sterling: media.py voice, attachments, audio, example charts.
-elif page == "Coaching Agent":
+# Lakeitha Beal: coaching_chatbot.py. Jamie Sterling: media.py voice, attachments, audio, example charts.
+elif page == "Coaching Chatbot":
     st.markdown('<p class="small-label">Workspace / Coaching</p>', unsafe_allow_html=True)
-    st.title("Coaching Agent")
+    st.title("Coaching Chatbot")
     st.caption("Ask about charts, interpretations, and introductory data science concepts.")
     # Jamie: voice input must be drawn before the text box it fills.
     voice_input("coach_question")
@@ -238,7 +244,7 @@ elif page == "Code Workspace":
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
     st.title("Course Materials")
-    st.caption("Add your own files for the Coaching Agent to use alongside the course materials.")
+    st.caption("Add your own files for the chatbots to use alongside the course materials.")
     course_materials.corpus_status_ui()
     source = st.radio("Material type", ["Personal notes", "Other files"], horizontal=True)
     files = st.file_uploader("Upload materials", type=["pdf", "txt", "docx", "pptx", "png", "jpg"],

@@ -340,7 +340,7 @@ class _ReprText:
 
 
 def _redact(text):
-    from review_agent import get_openai_api_key
+    from review_chatbot import get_openai_api_key
     key = get_openai_api_key() or ""
     return text.replace(key, "[hidden]") if len(key) >= 8 else text
 

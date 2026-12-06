@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from review_agent import DEFAULT_RUBRIC, evidence_to_text, get_model_name, get_openai_api_key
+from review_chatbot import DEFAULT_RUBRIC, evidence_to_text, get_model_name, get_openai_api_key
 
 MODES = ["Guided hint", "Written explanation", "Practice question"]
 ASSIGNMENT_TYPES = ["Practice", "Graded work"]
@@ -10,7 +10,7 @@ MAX_COMPLETION_TOKENS = 4000  #To include reasoning tokens on reasoning models
 MAX_HISTORY_TURNS = 3  # earlier questions and answers sent along, so follow-ups make sense
 
 #------COACHING CONTRACT-------
-SYSTEM_PROMPT = """You are the Coaching Agent in LearnDataAI, a learning assistant for an
+SYSTEM_PROMPT = """You are the Coaching Chatbot in LearnDataAI, a learning assistant for an
 Introduction to Data Science course. Students ask about charts, R output, their
 own interpretations, and introductory data science concepts. Your goal is to help
 them learn to read the evidence and reason about it themselves, not to do the
@@ -48,7 +48,7 @@ def effective_mode(mode: str | None, assignment_type: str | None) -> str:
 
 
 def review_to_text(review_result: dict | None) -> str:
-    """Summarize the Review Agent's evaluation for the coaching prompt."""
+    """Summarize the Review Chatbot's evaluation for the coaching prompt."""
     if not review_result or review_result.get("status") != "ok" or not review_result.get("evaluation"):
         return "No interpretation review is available."
     rv = review_result["evaluation"]

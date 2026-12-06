@@ -1,5 +1,5 @@
-# Shared integration: coordinate with review and coaching agent owners.
-# Retrieves course materials and students' own uploads with ChromaDB (RAG) for the Coaching Agent.
+# Shared integration: coordinate with review and coaching chatbot owners.
+# Retrieves course materials and students' own uploads with ChromaDB (RAG) for the Review and Coaching Chatbots.
 """Course corpus retrieval (RAG) with ChromaDB.
 
 The course materials (lectures, homework, labs, worked examples, syllabus, grading
@@ -44,7 +44,7 @@ import uuid
 
 import streamlit as st
 
-from review_agent import get_openai_api_key
+from review_chatbot import get_openai_api_key
 
 CORPUS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "course_corpus.jsonl.enc")
 KEY_NAME = "COURSE_CORPUS_KEY"
@@ -389,7 +389,7 @@ def corpus_status_ui() -> None:
         return
     st.caption(f"Course materials loaded: {status['excerpts']} excerpts from {status['files']} course "
                "files (lectures, homework, labs, worked examples, syllabus, and final project). "
-               "The Coaching Agent uses them, plus anything you add below, to answer your questions.")
+               "The Review and Coaching Chatbots use them, plus anything you add below.")
 
 
 def uploads_ui(files, label: str) -> None:
@@ -408,7 +408,7 @@ def uploads_ui(files, label: str) -> None:
 
 
 def show_sources(hits) -> None:
-    """List the course excerpts an answer was based on (Coaching Agent page)."""
+    """List the course excerpts a review or answer used (Review and Coaching Chatbot pages)."""
     if hits:
         with st.expander(f"Course materials used ({len(hits)})"):
             for hit in hits:
