@@ -11,7 +11,7 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Python Workspace run without one; the workspace's AI features need it.
+The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Code Workspace run without one; the workspace's AI features need it.
 
 R cells need R installed (`Rscript` on your PATH). Streamlit Community Cloud installs it from `packages.txt`; locally, install R from https://cran.r-project.org or run `sudo apt-get install r-base-core`.
 
@@ -20,7 +20,7 @@ R cells need R installed (`Rscript` on your PATH). Streamlit Community Cloud ins
 | File | Owner | Due | Status |
 | --- | --- | --- | --- |
 | app.py | Mera Singh | Nov 30 | UI complete; all pages connected except course material storage |
-| python_workspace.py | Corinthian Ewesuedo | Nov 30 | Python and R notebook implemented and connected |
+| code_workspace.py, sandbox.py | Corinthian Ewesuedo | Nov 30 | R and Python notebook implemented, sandboxed, and connected |
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
@@ -92,18 +92,28 @@ Shared audio and image features used by the agent pages. Every function returns 
 | Example charts | `create_illustration`, `show_illustration` | The model picks a chart template and labels; the chart is drawn locally from synthetic data. Labels that match the student's own file are replaced so the example does not reproduce their chart. |
 | Course image explanations | `describe_course_image`, `explain_attachment`, `explain_course_files`, `course_image_input` | PNG, JPG, JPEG, and PDF. Images explained on Course Materials become available on the Coaching Agent page. |
 
-## Python Workspace
+## Code Workspace
 
-A notebook built into the app (`python_workspace.py`). Students add Python, R, or Markdown cells, run them one at a time or with **Run all**, reorder or delete them, and download the notebook as `.ipynb`.
+A notebook built into the app (`code_workspace.py`). Students add R, Python, or Markdown cells (R is the default), run them one at a time or with **Run all**, reorder or delete them, and download the notebook as `.ipynb`.
 
-- **Python cells** run inside the app, like Jupyter: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell. Variables carry over between cells until **Restart kernel**. Python cells can call `ask("...")` to query the model.
-- **R cells** run with `Rscript` in a separate process. Variables are saved between R cells (packages are not yet, so repeat `library()` in each cell that needs it), and base R plots are shown under the cell.
-- **When a cell fails**, the error is shown with an AI explanation, suggestions, and corrected code (Python or R).
-- **AI cell assistant** (sidebar): describe a cell and pick a language, and the model writes it using the notebook so far as context.
+- **R cells** run with `Rscript`. Variables are saved between R cells (packages are not yet, so repeat `library()` in each cell that needs it), and base R plots are shown under the cell.
+- **Python cells** run in a separate worker process that keeps variables between cells, like Jupyter: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell. Python cells can call `ask("...")` to query the model.
+- **When a cell fails**, the error is shown with an AI explanation, suggestions, and corrected code.
+- **Sidebar**: pick the model (14 OpenAI models; the default is the app-wide `OPENAI_MODEL`), generate a cell with the **AI cell assistant**, **Run all**, **Restart kernel** (clears variables in both languages), or download the notebook.
+- Each cell can run for up to 120 seconds.
 
-**Security**
+**Security: student code cannot read the API key**
 
-Python cells run in the same process as the app, so student code can read anything the app can, including the OpenAI API key. R cells get an environment with the key and other secret names removed, and `ask()` is turned off in R for that reason, but R code can still read files on the server, such as the secrets file. Until code runs in a sandbox (for example in the browser with Pyodide and webR), keep the app private or limited to the class, use a separate OpenAI project key with a low spending limit, and rotate it after demos.
+No cell runs inside the app process. `sandbox.py` starts every R cell and the Python worker in a child process that locks itself down with Linux Landlock before any student code runs:
+
+- It can read only system and library folders (`/usr`, `/etc`, and Python's and R's library paths) and read and write only its own session's scratch folder.
+- It cannot read the app folder, the Streamlit secrets file, other students' scratch folders, or `/proc`, so it cannot see the app's environment or memory.
+- Its environment contains only a few variables (`PATH`, locale settings, and its own folders). The OpenAI key, other Streamlit secrets, and host tokens such as `GITHUB_TOKEN` are not passed in.
+- `ask()` in Python sends the question to the app, which makes the API call, so the key never enters the worker. `ask()` is not available in R cells.
+
+This was tested from both languages with environment variables, `st.secrets`, reading the secrets file directly and through shell commands, `/proc/<parent>/environ` and `/proc/<parent>/mem`, and listing other folders. All were blocked.
+
+Landlock needs Linux 5.13 or later. On a server without it, the page shows an error and code cells refuse to run rather than run without protection. Cells can still use the network and the server's CPU and memory, so a separate OpenAI project key with a spending limit is still a good idea.
 
 ## Course Materials
 

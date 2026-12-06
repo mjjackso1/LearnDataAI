@@ -4,7 +4,7 @@ import streamlit as st
 
 
 from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
-from python_workspace import render_workspace
+from code_workspace import render_workspace
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
                    voice_input)
@@ -32,7 +32,7 @@ with st.sidebar:
     st.divider()
     page = st.radio(
         "Workspace",
-        ["Overview", "Review Agent", "Coaching Agent", "Python Workspace", "Course Materials"],
+        ["Overview", "Review Agent", "Coaching Agent", "Code Workspace", "Course Materials"],
         label_visibility="collapsed",
     )
     st.divider()
@@ -44,12 +44,12 @@ if page == "Overview":
     st.divider()
     a, b, c = st.columns(3)
     a.metric("Agents", "02")
-    b.metric("Workspace", "Python")
+    b.metric("Workspace", "R + Python")
     c.metric("Status", "Prototype")
     st.subheader("Start here")
     st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
     st.write("**Coaching Agent** — Ask questions and receive guided hints.")
-    st.write("**Python Workspace** — Run Python and R in notebook cells, with AI help for errors.")
+    st.write("**Code Workspace** — Run R and Python in notebook cells, with AI help for errors.")
     st.write("**Course Materials** — Upload course images and get them explained.")
 
 # Mack Jackson and Latonya Smith: connect review_agent.py here.
@@ -210,11 +210,11 @@ elif page == "Coaching Agent":
             show_illustration(st.session_state["coach_illustration"])
 
 
-# Corinthian Ewesuedo: Python Workspace integration.
-elif page == "Python Workspace":
+# Corinthian Ewesuedo: Code Workspace (code_workspace.py, sandbox.py).
+elif page == "Code Workspace":
     st.markdown('<p class="small-label">Workspace / Code</p>', unsafe_allow_html=True)
-    st.title("Python Workspace")
-    st.caption("A notebook for Python and R. Add cells, run them, and use the sidebar to "
+    st.title("Code Workspace")
+    st.caption("A notebook for R and Python. Add cells, run them, and use the sidebar to "
                "generate a cell with AI or download the notebook as .ipynb.")
     render_workspace()
 

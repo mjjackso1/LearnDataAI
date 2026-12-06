@@ -1,4 +1,5 @@
 #Now includes both Python and R as well as suggestions for the user for both languages
+#Code Workspace page. Cells run in sandbox.py, so student code cannot read the API key.
 import ast
 import base64
 import contextlib
@@ -15,7 +16,8 @@ import streamlit as st
 
 from openai import OpenAI
 
-from review_agent import get_openai_api_key
+import sandbox
+from review_agent import get_model_name, get_openai_api_key
 
 @st.cache_resource
 def get_openai_client(api_key):
@@ -24,8 +26,12 @@ def get_openai_client(api_key):
 os.environ.setdefault("MPLBACKEND", "Agg")  # headless matplotlib
 
 
+#Models in the sidebar; each was tested with the chat completions call ask() makes.
+MODELS = ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.2", "gpt-5.1", "gpt-5",
+          "gpt-5-mini", "gpt-5-nano", "gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o3"]
+
 PROVIDERS = {
-    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"}
+    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o", "models": MODELS}
     
 }
 
@@ -136,8 +142,8 @@ Provide:
 #attached packages, so a library() call in cell 1 still works in cell 2).
 #Plots are captured by pointing R's png() device at a temp folder and reading the files back.
 
-#R cells do not get the OpenAI key: the R process runs student code, and anything in its
-#environment can be printed with Sys.getenv(). So ask() in R is a stub that explains this.
+#R cells do not get the OpenAI key: R runs in the sandbox, which never receives it.
+#So ask() in R is a stub that explains this.
 #Python generates the AI debugging suggestions for failed R cells, so those still work.
 R_ASK = '''
 ask <- function(...) {
@@ -150,6 +156,8 @@ BASE_PKGS = 'c("stats", "graphics", "grDevices", "utils", "datasets", "methods",
 
 def run_r(src, workdir, timeout=120):
     """Run one R cell with Rscript, keeping variables and packages between cells."""
+    if not sandbox.available():
+        return [("error", sandbox.OFF_MESSAGE)]
     rscript = shutil.which("Rscript")
     if not rscript:
         return [(
@@ -178,21 +186,16 @@ def run_r(src, workdir, timeout=120):
     with open(script_path, "w", encoding="utf-8") as f:
         f.write(script)
 
-    #Copy the environment without the API key or any other Streamlit secret names.
-    #(Streamlit copies top-level secrets into os.environ once st.secrets is read.)
-    hidden = {"OPENAI_API_KEY"}
-    try:
-        hidden |= set(st.secrets.keys())
-    except Exception:  # no secrets file
-        pass
-    env = {k: v for k, v in os.environ.items() if k not in hidden}
+    env = sandbox.child_env(workdir)  #no API key, secrets, or host tokens
 
     outputs = []
     try:
-        proc = subprocess.run([rscript, script_path], capture_output=True, text=True,
-                              timeout=timeout, env=env, cwd=workdir)
+        proc = subprocess.run(sandbox.command([rscript, script_path], workdir), capture_output=True,
+                              text=True, timeout=timeout, env=env, cwd=workdir)
     except subprocess.TimeoutExpired:
         return [("error", f"R cell timed out after {timeout} seconds.")]
+    if proc.returncode == sandbox.SANDBOX_UNAVAILABLE_EXIT:
+        return [("error", sandbox.OFF_MESSAGE)]
 
     if proc.stdout.strip():
         outputs.append(("text", proc.stdout))
@@ -263,7 +266,7 @@ def get_r_dir():
 #In this function we have three parameters: kind, which is for the code, the source, which is the initial content, and index, which is the insertion position
 #First we create the cell metadata using uuid, which is a universally unique identifier, or a bit number to uniquely identify information across systems.
 #Then we generate a random ID using uuid with each cell getting a unique identifier. Then we store cell codes separately which leads to storing the actual code text.
-def add_cell(kind="python", source="", index=None):
+def add_cell(kind="r", source="", index=None):
     cell = {"id": uuid.uuid4().hex[:8], "type": kind, "outputs": [], "n": None}
     st.session_state[f"src_{cell['id']}"] = source
     cells = st.session_state.cells #adds cells to notebook
@@ -283,7 +286,7 @@ def run_cell(cell):
     if cell["type"] == "r":
         cell["outputs"] = run_r(get_src(cell), get_r_dir())
     else:
-        cell["outputs"] = run_code(get_src(cell), st.session_state.ns)
+        cell["outputs"] = sandbox.run_python(get_src(cell), get_r_dir(), ask)  #runs run_code in the sandbox
 
 
 #executing code in all cells, or running the entire notebook, looping through the cells and executing each
@@ -304,7 +307,7 @@ def move_cell(i, delta):
 
 #restarting a kernel, clearing all variables and outputs
 def reset_kernel():
-    st.session_state.ns = fresh_namespace() #erases all Python variables
+    sandbox.stop_python_kernel() #erases all Python variables (they live in the sandboxed worker)
     if st.session_state.r_dir:
         for leftover in ("workspace.RData", "packages.txt"): #erases the saved R workspace
             path = os.path.join(st.session_state.r_dir, leftover)
@@ -337,7 +340,7 @@ def generate_cell():
     if not request:
         return
 
-    lang = st.session_state.get("gen_lang", "python")
+    lang = st.session_state.get("gen_lang", "r")
 
     system = f"""
 You are generating code for a notebook cell.
@@ -460,18 +463,22 @@ def render_output(kind, data): #receives an output generated by run_code and dec
 
 
 def render_workspace():
-    """Draw the notebook. Called from app.py on the Python Workspace page."""
+    """Draw the notebook. Called from app.py on the Code Workspace page."""
     init_state()
+    if not sandbox.available():
+        st.error(sandbox.OFF_MESSAGE)
     #Sidebar formatting (drawn under app.py's navigation)
     with st.sidebar:
         st.header("Notebook")
         provider = st.selectbox("Provider", list(PROVIDERS), key="provider")
-        st.text_input("Model", value=PROVIDERS[provider]["model"], key="model")
+        models = PROVIDERS[provider]["models"]
+        default = get_model_name() if get_model_name() in models else models[0]  #the app-wide model
+        st.selectbox("Model", models, index=models.index(default), key="model")
         if not get_openai_api_key():
             st.text_input(f"{provider} API key", type="password", key="api_key")
 
         st.subheader("AI cell assistant")
-        st.selectbox("Language of the new cell", ["python", "r"], key="gen_lang",
+        st.selectbox("Language of the new cell", ["r", "python"], key="gen_lang",
                      format_func=lambda k: LANGS[k])
         st.text_area("Describe the cell you want", key="gen_request", height=100)
         st.button("Generate cell", on_click=generate_cell, use_container_width=True)
@@ -490,7 +497,7 @@ def render_workspace():
 
     if not st.session_state.cells: #creating the first cell here, if notebook is empty
         add_cell(
-            "python", ""
+            "r", ""
         )
 
 
@@ -520,8 +527,8 @@ def render_workspace():
                 st.markdown(get_src(cell))
             for kind, data in cell["outputs"]:
                 render_output(kind, data)
-    #creating buttons at the bottom for creating a blank Python cell, R cell, or a markdown cell
+    #creating buttons at the bottom for creating a blank R cell, Python cell, or a markdown cell
     c1, c2, c3, _ = st.columns([1, 1, 1.4, 5])
-    c1.button("+ Python", on_click=add_cell, args=("python",))
-    c2.button("+ R", on_click=add_cell, args=("r",))
+    c1.button("+ R", on_click=add_cell, args=("r",))
+    c2.button("+ Python", on_click=add_cell, args=("python",))
     c3.button("+ Markdown", on_click=add_cell, args=("markdown",))
