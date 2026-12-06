@@ -15,6 +15,8 @@ import streamlit as st
 
 from openai import OpenAI
 
+from review_agent import get_openai_api_key
+
 @st.cache_resource
 def get_openai_client(api_key):
     return OpenAI(api_key=api_key)
@@ -22,8 +24,6 @@ def get_openai_client(api_key):
 os.environ.setdefault("MPLBACKEND", "Agg")  # headless matplotlib
 
 
-def run_code(src, ns):
-    import matplotlib.pyplot as plt
 PROVIDERS = {
     "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"}
     
@@ -32,11 +32,11 @@ PROVIDERS = {
 #giving the cells different languages, both R and Python
 LANGS = {"python": "Python", "r": "R", "markdown": "Markdown"}
 
-st.set_page_config(page_title="LLM Notebook", layout="wide")
+# Page config, title, and navigation are owned by app.py, which calls render_workspace().
 
 #Here, we define the API key retrieval function for the OpenAI provider.
 def _api_key(provider):
-    key = os.getenv(PROVIDERS[provider]["env"]) or st.session_state.get("api_key")
+    key = get_openai_api_key() or st.session_state.get("api_key")
     if not key:
         raise RuntimeError(
             f"No API key. Set {PROVIDERS[provider]['env']} or enter it in the sidebar."
@@ -136,22 +136,12 @@ Provide:
 #attached packages, so a library() call in cell 1 still works in cell 2).
 #Plots are captured by pointing R's png() device at a temp folder and reading the files back.
 
-#An R version of ask(), so R cells can talk to the LLM too. It needs R >= 4.1 and the httr2 package
-#(install.packages("httr2")). The key and model name are passed in as environment variables.
+#R cells do not get the OpenAI key: the R process runs student code, and anything in its
+#environment can be printed with Sys.getenv(). So ask() in R is a stub that explains this.
+#Python generates the AI debugging suggestions for failed R cells, so those still work.
 R_ASK = '''
-ask <- function(prompt, system = "You are a helpful assistant.",
-                model = Sys.getenv("LLM_MODEL"), max_tokens = 1024) {
-  if (!requireNamespace("httr2", quietly = TRUE))
-    stop("ask() needs the httr2 package: install.packages('httr2')")
-  resp <- httr2::request("https://api.openai.com/v1/chat/completions") |>
-    httr2::req_auth_bearer_token(Sys.getenv("OPENAI_API_KEY")) |>
-    httr2::req_body_json(list(
-      model = model, max_completion_tokens = max_tokens,
-      messages = list(list(role = "system", content = system),
-                      list(role = "user", content = prompt))
-    )) |>
-    httr2::req_perform()
-  httr2::resp_body_json(resp)$choices[[1]]$message$content
+ask <- function(...) {
+  stop("ask() is not available in R cells. Use ask() in a Python cell instead.", call. = FALSE)
 }
 '''
 
@@ -188,12 +178,14 @@ def run_r(src, workdir, timeout=120):
     with open(script_path, "w", encoding="utf-8") as f:
         f.write(script)
 
-    env = dict(os.environ)
-    env["LLM_MODEL"] = st.session_state.get("model") or PROVIDERS["OpenAI"]["model"]
+    #Copy the environment without the API key or any other Streamlit secret names.
+    #(Streamlit copies top-level secrets into os.environ once st.secrets is read.)
+    hidden = {"OPENAI_API_KEY"}
     try:
-        env["OPENAI_API_KEY"] = _api_key("OpenAI")
-    except RuntimeError:
-        pass  # only a problem if the R code actually calls ask()
+        hidden |= set(st.secrets.keys())
+    except Exception:  # no secrets file
+        pass
+    env = {k: v for k, v in os.environ.items() if k not in hidden}
 
     outputs = []
     try:
@@ -230,8 +222,8 @@ Provide:
                 outputs.append(("text", suggestions))
             except Exception:
                 pass
-    else:
-        outputs.append(("text", proc.stderr))
+        else:
+            outputs.append(("text", proc.stderr))  # warnings and messages from a successful run
     for png in sorted(glob.glob(os.path.join(workdir, "plot_*.png"))):
         with open(png, "rb") as f:
             outputs.append(("image", f.read()))
@@ -253,11 +245,12 @@ Provide:
 #We can initialize the notebook state, checking whether this is the first time the user has opened the app.
 #Then we create a fresh execution namespace. This becomes the notebook kernel where all variables created by user code lie.
 #We then create an empty list to store notebook cells and store the execution count: In [1] for example
-if "ns" not in st.session_state:
-    st.session_state.ns = fresh_namespace()
-    st.session_state.cells = []
-    st.session_state.counter = 0
-    st.session_state.r_dir = None #scratch folder for the R kernel
+def init_state():
+    if "ns" not in st.session_state:
+        st.session_state.ns = fresh_namespace()
+        st.session_state.cells = []
+        st.session_state.counter = 0
+        st.session_state.r_dir = None #scratch folder for the R kernel
 
 def get_r_dir():
     if st.session_state.r_dir is None:
@@ -444,33 +437,6 @@ def to_ipynb():
     return nbformat.writes(new_notebook(cells=cells)) #returning output from LLM to notebook block
 
 
-#Sidebar formatting
-with st.sidebar:
-    st.header("Notebook")
-    provider = st.selectbox("Provider", list(PROVIDERS), key="provider")
-    st.text_input("Model", value=PROVIDERS[provider]["model"], key="model")
-    if not os.getenv(PROVIDERS[provider]["env"]):
-        st.text_input(f"{provider} API key", type="password", key="api_key")
-
-    st.subheader("AI cell assistant")
-    st.selectbox("Language of the new cell", ["python", "r"], key="gen_lang",
-                 format_func=lambda k: LANGS[k])
-    st.text_area("Describe the cell you want", key="gen_request", height=100)
-    st.button("Generate cell", on_click=generate_cell, use_container_width=True)
-    if st.session_state.get("gen_error"):
-        st.error(st.session_state.gen_error)
-
-    st.divider()
-    st.button("Run all", on_click=run_all, use_container_width=True)
-    st.button("Restart kernel", on_click=reset_kernel, use_container_width=True)
-    try:
-        st.download_button(
-            "Download .ipynb", to_ipynb(), "notebook.ipynb", use_container_width=True
-        )
-    except ImportError:
-        st.caption("pip install nbformat to enable .ipynb export")
-
-
 #This portion is the UI layer, drawing the notebook in Streamlit to display outputs
 def render_output(kind, data): #receives an output generated by run_code and decides how to display each line of code
     if kind == "text": #handles printed output
@@ -493,42 +459,69 @@ def render_output(kind, data): #receives an output generated by run_code and dec
             st.code(repr(data), language="python")
 
 
-st.title("LLM Notebook")
+def render_workspace():
+    """Draw the notebook. Called from app.py on the Python Workspace page."""
+    init_state()
+    #Sidebar formatting (drawn under app.py's navigation)
+    with st.sidebar:
+        st.header("Notebook")
+        provider = st.selectbox("Provider", list(PROVIDERS), key="provider")
+        st.text_input("Model", value=PROVIDERS[provider]["model"], key="model")
+        if not get_openai_api_key():
+            st.text_input(f"{provider} API key", type="password", key="api_key")
 
-if not st.session_state.cells: #creating the first cell here, if notebook is empty
-    add_cell(
-        "python", ""
-    )
+        st.subheader("AI cell assistant")
+        st.selectbox("Language of the new cell", ["python", "r"], key="gen_lang",
+                     format_func=lambda k: LANGS[k])
+        st.text_area("Describe the cell you want", key="gen_request", height=100)
+        st.button("Generate cell", on_click=generate_cell, use_container_width=True)
+        if st.session_state.get("gen_error"):
+            st.error(st.session_state.gen_error)
 
+        st.divider()
+        st.button("Run all", on_click=run_all, use_container_width=True)
+        st.button("Restart kernel", on_click=reset_kernel, use_container_width=True)
+        try:
+            st.download_button(
+                "Download .ipynb", to_ipynb(), "notebook.ipynb", use_container_width=True
+            )
+        except ImportError:
+            st.caption("pip install nbformat to enable .ipynb export")
 
-for i, cell in enumerate(st.session_state.cells): #looping through every notebook cell
-    cid = cell["id"]
-    with st.container(border=True): #creating a container or border box for each cell
-        label = f"In [{cell['n']}]" if cell["n"] else "In [ ]" #Jupyter stype labels In[]
-        left, mid = st.columns([2, 10]) #two column layout
-        left.caption(f"{label} · {LANGS[cell['type']]}" if cell["type"] != "markdown" else "Markdown")
-
-        st.text_area(
-            "cell", key=f"src_{cid}", label_visibility="collapsed",
-            height=max(100, 24 * (get_src(cell).count("\n") + 2)),
+    if not st.session_state.cells: #creating the first cell here, if notebook is empty
+        add_cell(
+            "python", ""
         )
-        #control buttons for the cells ie. run, delete, and the language picker for this cell
-        b = st.columns([1, 1, 1, 1, 2, 4])
-        b[0].button("Run", key=f"run_{cid}", on_click=run_cell, args=(cell,))
-        b[1].button("↑", key=f"up_{cid}", on_click=move_cell, args=(i, -1))
-        b[2].button("↓", key=f"dn_{cid}", on_click=move_cell, args=(i, 1))
-        b[3].button("Del", key=f"del_{cid}", on_click=delete_cell, args=(i,))
-        cell["type"] = b[4].selectbox(  #switching a cell between Python, R and Markdown
-            "Language", list(LANGS), index=list(LANGS).index(cell["type"]),
-            format_func=lambda k: LANGS[k], key=f"lang_{cid}", label_visibility="collapsed",
-        )
 
-        if cell["type"] == "markdown":
-            st.markdown(get_src(cell))
-        for kind, data in cell["outputs"]:
-            render_output(kind, data)
-#creating buttons at the bottom for creating a blank Python cell, R cell, or a markdown cell
-c1, c2, c3, _ = st.columns([1, 1, 1.4, 5])
-c1.button("+ Python", on_click=add_cell, args=("python",))
-c2.button("+ R", on_click=add_cell, args=("r",))
-c3.button("+ Markdown", on_click=add_cell, args=("markdown",))
+
+    for i, cell in enumerate(st.session_state.cells): #looping through every notebook cell
+        cid = cell["id"]
+        with st.container(border=True): #creating a container or border box for each cell
+            label = f"In [{cell['n']}]" if cell["n"] else "In [ ]" #Jupyter stype labels In[]
+            left, mid = st.columns([2, 10]) #two column layout
+            left.caption(f"{label} · {LANGS[cell['type']]}" if cell["type"] != "markdown" else "Markdown")
+
+            st.text_area(
+                "cell", key=f"src_{cid}", label_visibility="collapsed",
+                height=max(100, 24 * (get_src(cell).count("\n") + 2)),
+            )
+            #control buttons for the cells ie. run, delete, and the language picker for this cell
+            b = st.columns([1, 1, 1, 1, 2, 4])
+            b[0].button("Run", key=f"run_{cid}", on_click=run_cell, args=(cell,))
+            b[1].button("↑", key=f"up_{cid}", on_click=move_cell, args=(i, -1))
+            b[2].button("↓", key=f"dn_{cid}", on_click=move_cell, args=(i, 1))
+            b[3].button("Del", key=f"del_{cid}", on_click=delete_cell, args=(i,))
+            cell["type"] = b[4].selectbox(  #switching a cell between Python, R and Markdown
+                "Language", list(LANGS), index=list(LANGS).index(cell["type"]),
+                format_func=lambda k: LANGS[k], key=f"lang_{cid}", label_visibility="collapsed",
+            )
+
+            if cell["type"] == "markdown":
+                st.markdown(get_src(cell))
+            for kind, data in cell["outputs"]:
+                render_output(kind, data)
+    #creating buttons at the bottom for creating a blank Python cell, R cell, or a markdown cell
+    c1, c2, c3, _ = st.columns([1, 1, 1.4, 5])
+    c1.button("+ Python", on_click=add_cell, args=("python",))
+    c2.button("+ R", on_click=add_cell, args=("r",))
+    c3.button("+ Markdown", on_click=add_cell, args=("markdown",))

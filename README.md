@@ -11,14 +11,16 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview and R Workspace pages run without one.
+The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Python Workspace run without one; the workspace's AI features need it.
+
+R cells need R installed (`Rscript` on your PATH). Streamlit Community Cloud installs it from `packages.txt`; locally, install R from https://cran.r-project.org or run `sudo apt-get install r-base-core`.
 
 ## Team and status
 
 | File | Owner | Due | Status |
 | --- | --- | --- | --- |
-| app.py | Mera Singh | Nov 30 | UI complete; Review Agent, Coaching Agent, and media features connected |
-| r_workspace.py | Corinthian Ewesuedo | Nov 30 | In progress; not yet connected to app.py |
+| app.py | Mera Singh | Nov 30 | UI complete; all pages connected except course material storage |
+| python_workspace.py | Corinthian Ewesuedo | Nov 30 | Python and R notebook implemented and connected |
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
@@ -89,6 +91,19 @@ Shared audio and image features used by the agent pages. Every function returns 
 | Chart input for the coach | `analyze_chart_upload`, `chart_input` | Reuses `analyze_evidence`; results are cached per file. |
 | Example charts | `create_illustration`, `show_illustration` | The model picks a chart template and labels; the chart is drawn locally from synthetic data. Labels that match the student's own file are replaced so the example does not reproduce their chart. |
 | Course image explanations | `describe_course_image`, `explain_attachment`, `explain_course_files`, `course_image_input` | PNG, JPG, JPEG, and PDF. Images explained on Course Materials become available on the Coaching Agent page. |
+
+## Python Workspace
+
+A notebook built into the app (`python_workspace.py`). Students add Python, R, or Markdown cells, run them one at a time or with **Run all**, reorder or delete them, and download the notebook as `.ipynb`.
+
+- **Python cells** run inside the app, like Jupyter: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell. Variables carry over between cells until **Restart kernel**. Python cells can call `ask("...")` to query the model.
+- **R cells** run with `Rscript` in a separate process. Variables are saved between R cells (packages are not yet, so repeat `library()` in each cell that needs it), and base R plots are shown under the cell.
+- **When a cell fails**, the error is shown with an AI explanation, suggestions, and corrected code (Python or R).
+- **AI cell assistant** (sidebar): describe a cell and pick a language, and the model writes it using the notebook so far as context.
+
+**Security**
+
+Python cells run in the same process as the app, so student code can read anything the app can, including the OpenAI API key. R cells get an environment with the key and other secret names removed, and `ask()` is turned off in R for that reason, but R code can still read files on the server, such as the secrets file. Until code runs in a sandbox (for example in the browser with Pyodide and webR), keep the app private or limited to the class, use a separate OpenAI project key with a low spending limit, and rotate it after demos.
 
 ## Course Materials
 

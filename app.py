@@ -4,6 +4,7 @@ import streamlit as st
 
 
 from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
+from python_workspace import render_workspace
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
                    voice_input)
@@ -48,7 +49,7 @@ if page == "Overview":
     st.subheader("Start here")
     st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
     st.write("**Coaching Agent** — Ask questions and receive guided hints.")
-    st.write("**Python Workspace** — Write R code and view results after backend integration.")
+    st.write("**Python Workspace** — Run Python and R in notebook cells, with AI help for errors.")
     st.write("**Course Materials** — Upload course images and get them explained.")
 
 # Mack Jackson and Latonya Smith: connect review_agent.py here.
@@ -211,32 +212,12 @@ elif page == "Coaching Agent":
 
 # Corinthian Ewesuedo: Python Workspace integration.
 elif page == "Python Workspace":
-    st.markdown(
-        '<p class="small-label">Workspace / Python</p>',
-        unsafe_allow_html=True
-    )
+    st.markdown('<p class="small-label">Workspace / Code</p>', unsafe_allow_html=True)
     st.title("Python Workspace")
-    st.caption("Write Python code and view your results.")
+    st.caption("A notebook for Python and R. Add cells, run them, and use the sidebar to "
+               "generate a cell with AI or download the notebook as .ipynb.")
+    render_workspace()
 
-    code = st.text_area(
-        "Editor",
-        value="print('Hello, LearnDataAI!')",
-        height=280,
-        key="python_editor"
-    )
-
-    if st.button("Run code", type="primary"):
-        st.session_state["workspace_run_requested"] = True
-
-    st.subheader("Output")
-
-    if st.session_state.get("workspace_run_requested"):
-        st.info("Python execution is awaiting backend integration.")
-    else:
-        st.code(
-            "Output will appear here after integration.",
-            language="text"
-        )
 # Team: coordinate course retrieval (course_materials.py). Jamie Sterling: media.py image explanations.
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
