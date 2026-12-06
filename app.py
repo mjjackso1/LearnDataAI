@@ -210,7 +210,7 @@ elif page == "Coaching Agent":
             show_illustration(st.session_state["coach_illustration"])
 
 
-# Corinthian Ewesuedo: Code Workspace (code_workspace.py, sandbox.py).
+# Corinthian Ewesuedo: Code Workspace (code_workspace.py; cells run in the browser via browser_runtime.py).
 elif page == "Code Workspace":
     st.markdown('<p class="small-label">Workspace / Code</p>', unsafe_allow_html=True)
     st.title("Code Workspace")

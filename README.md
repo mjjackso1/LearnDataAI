@@ -13,14 +13,14 @@ streamlit run app.py
 
 The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Code Workspace run without one; the workspace's AI features need it.
 
-R cells need R installed (`Rscript` on your PATH). Streamlit Community Cloud installs it from `packages.txt`; locally, install R from https://cran.r-project.org or run `sudo apt-get install r-base-core`.
+Code Workspace cells run in the student's browser, so the server needs neither R nor any extra setup. The browser downloads Python (Pyodide) and R (webR) from public CDNs the first time a cell runs.
 
 ## Team and status
 
 | File | Owner | Due | Status |
 | --- | --- | --- | --- |
 | app.py | Mera Singh | Nov 30 | UI complete; all pages connected except course material storage |
-| code_workspace.py, sandbox.py | Corinthian Ewesuedo | Nov 30 | R and Python notebook implemented, sandboxed, and connected |
+| code_workspace.py, browser_runtime.py | Corinthian Ewesuedo | Nov 30 | R and Python notebook implemented and connected; cells run in the browser |
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
@@ -96,24 +96,18 @@ Shared audio and image features used by the agent pages. Every function returns 
 
 A notebook built into the app (`code_workspace.py`). Students add R, Python, or Markdown cells (R is the default), run them one at a time or with **Run all**, reorder or delete them, and download the notebook as `.ipynb`.
 
-- **R cells** run with `Rscript`. Variables are saved between R cells (packages are not yet, so repeat `library()` in each cell that needs it), and base R plots are shown under the cell.
-- **Python cells** run in a separate worker process that keeps variables between cells, like Jupyter: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell. Python cells can call `ask("...")` to query the model.
+Cells run in the student's own browser, not on the server (`browser_runtime.py`):
+
+- **R cells** run in [webR](https://docs.r-wasm.org/webr/latest/) (R compiled to WebAssembly). One R session per notebook, so variables and loaded packages carry over between cells. Plots, warnings, and errors are shown under the cell. Packages install from the webR repository with `install.packages()`; not every CRAN package is available.
+- **Python cells** run in [Pyodide](https://pyodide.org) (Python compiled to WebAssembly) in a background worker, using Corinthian's `run_code` unchanged: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell, and variables carry over between cells. numpy, pandas, matplotlib, scipy, and other Pyodide packages load automatically when imported.
+- **The first run** of each language downloads it (about 10 seconds for R, 15 for Python on a good connection). After that a cell takes about a second.
 - **When a cell fails**, the error is shown with an AI explanation, suggestions, and corrected code.
-- **Sidebar**: pick the model (14 OpenAI models; the default is the app-wide `OPENAI_MODEL`), generate a cell with the **AI cell assistant**, **Run all**, **Restart kernel** (clears variables in both languages), or download the notebook.
-- Each cell can run for up to 120 seconds.
+- **`ask("...")` in Python cells** queries the model. The browser sends the question to the app, the app calls the model, and the cell runs again with the answer, so code before the `ask()` call in that cell runs twice. `ask()` is not available in R cells.
+- **Sidebar**: pick the model (14 OpenAI models; the default is the app-wide `OPENAI_MODEL`), generate a cell with the **AI cell assistant**, **Run all**, **Restart kernel** (clears variables in both languages and stops a cell that never finishes), or download the notebook.
 
-**Security: student code cannot read the API key**
+**Security**
 
-No cell runs inside the app process. `sandbox.py` starts every R cell and the Python worker in a child process that locks itself down with Linux Landlock before any student code runs:
-
-- It can read only system and library folders (`/usr`, `/etc`, and Python's and R's library paths) and read and write only its own session's scratch folder.
-- It cannot read the app folder, the Streamlit secrets file, other students' scratch folders, or `/proc`, so it cannot see the app's environment or memory.
-- Its environment contains only a few variables (`PATH`, locale settings, and its own folders). The OpenAI key, other Streamlit secrets, and host tokens such as `GITHUB_TOKEN` are not passed in.
-- `ask()` in Python sends the question to the app, which makes the API call, so the key never enters the worker. `ask()` is not available in R cells.
-
-This was tested from both languages with environment variables, `st.secrets`, reading the secrets file directly and through shell commands, `/proc/<parent>/environ` and `/proc/<parent>/mem`, and listing other folders. All were blocked.
-
-Landlock needs Linux 5.13 or later. On a server without it, the page shows an error and code cells refuse to run rather than run without protection. Cells can still use the network and the server's CPU and memory, so a separate OpenAI project key with a spending limit is still a good idea.
+The server never runs student code, so no cell can reach the OpenAI key, Streamlit secrets, or anything else on the server. The key is never sent to the browser: model calls from `ask()`, error suggestions, and the AI cell assistant are made by the app. Students' code can only affect their own browser tab. Students can still use the model through `ask()`, so a separate OpenAI project key with a spending limit is still a good idea.
 
 ## Course Materials
 

@@ -1,5 +1,6 @@
 #Now includes both Python and R as well as suggestions for the user for both languages
-#Code Workspace page. Cells run in sandbox.py, so student code cannot read the API key.
+#Code Workspace page. Cells run in the student's browser (browser_runtime.py), never on the server,
+#so student code cannot read the API key.
 import ast
 import base64
 import contextlib
@@ -16,7 +17,7 @@ import streamlit as st
 
 from openai import OpenAI
 
-import sandbox
+import browser_runtime
 from review_agent import get_model_name, get_openai_api_key
 
 @st.cache_resource
@@ -135,15 +136,13 @@ Provide:
     return outputs
     
 
-#R cannot run inside the Python process the way exec() does, so every R cell is run with the
-#`Rscript` command line tool (R must be installed and on your PATH). Since each Rscript call is
-#a brand new R process, we fake a persistent kernel: before a cell runs we load the workspace
-#saved by the previous R cell, and after it runs we save the workspace again (plus the list of
-#attached packages, so a library() call in cell 1 still works in cell 2).
-#Plots are captured by pointing R's png() device at a temp folder and reading the files back.
+#R cells run in webR, R compiled for the browser (see browser_runtime.py). It keeps one R session
+#per notebook, so variables and loaded packages carry over between cells until Restart kernel.
+#The browser sends back what R printed (stdout and stderr), whether the cell failed, and any plots;
+#run_r below turns that into outputs and adds AI suggestions when the cell failed.
 
-#R cells do not get the OpenAI key: R runs in the sandbox, which never receives it.
-#So ask() in R is a stub that explains this.
+#R cells cannot call the model: the key stays on the server, so ask() in R is a stub that
+#explains this (it is defined in each new R session).
 #Python generates the AI debugging suggestions for failed R cells, so those still work.
 R_ASK = '''
 ask <- function(...) {
@@ -154,48 +153,9 @@ ask <- function(...) {
 BASE_PKGS = 'c("stats", "graphics", "grDevices", "utils", "datasets", "methods", "base")'
 
 
-def run_r(src, workdir, timeout=120):
-    """Run one R cell with Rscript, keeping variables and packages between cells."""
-    if not sandbox.available():
-        return [("error", sandbox.OFF_MESSAGE)]
-    rscript = shutil.which("Rscript")
-    if not rscript:
-        return [(
-    "error",
-    "Rscript was not found. Install R (https://cran.r-project.org) and make sure Rscript is on your PATH."
-)]
-
-    fwd = lambda name: os.path.join(workdir, name).replace("\\", "/")  # R wants forward slashes
-    ws, pk, plots = fwd("workspace.RData"), fwd("packages.txt"), fwd("plot_%03d.png")
-
-    for old in glob.glob(os.path.join(workdir, "plot_*.png")):  # clear plots from the last run
-        os.remove(old)
-
-    #The script is: restore state -> define ask() -> open plot device -> USER CODE -> save state.
-    #Rscript prints visible top-level values by itself, which gives us the Jupyter-style output.
-    script = (
-        f'.ws <- "{ws}"; .pk <- "{pk}"\n'
-        'if (file.exists(.ws)) load(.ws)\n'
-        + R_ASK +
-        f'png("{plots}", width = 900, height = 600, res = 110)\n'
-        + src + "\n"
-        'invisible(dev.off())\n'
-        'save.image(.ws)\n'
-    )
-    script_path = os.path.join(workdir, "cell.R")
-    with open(script_path, "w", encoding="utf-8") as f:
-        f.write(script)
-
-    env = sandbox.child_env(workdir)  #no API key, secrets, or host tokens
-
+def run_r(src, proc):
+    """Turn one R cell's result from webR into outputs. proc has stdout, stderr, returncode, images."""
     outputs = []
-    try:
-        proc = subprocess.run(sandbox.command([rscript, script_path], workdir), capture_output=True,
-                              text=True, timeout=timeout, env=env, cwd=workdir)
-    except subprocess.TimeoutExpired:
-        return [("error", f"R cell timed out after {timeout} seconds.")]
-    if proc.returncode == sandbox.SANDBOX_UNAVAILABLE_EXIT:
-        return [("error", sandbox.OFF_MESSAGE)]
 
     if proc.stdout.strip():
         outputs.append(("text", proc.stdout))
@@ -227,9 +187,8 @@ Provide:
                 pass
         else:
             outputs.append(("text", proc.stderr))  # warnings and messages from a successful run
-    for png in sorted(glob.glob(os.path.join(workdir, "plot_*.png"))):
-        with open(png, "rb") as f:
-            outputs.append(("image", f.read()))
+    for png in proc.images:  #plots captured by webR, as PNG bytes
+        outputs.append(("image", png))
     return outputs
 
 
@@ -283,10 +242,7 @@ def run_cell(cell):
         return
     st.session_state.counter += 1
     cell["n"] = st.session_state.counter #stores execution number
-    if cell["type"] == "r":
-        cell["outputs"] = run_r(get_src(cell), get_r_dir())
-    else:
-        cell["outputs"] = sandbox.run_python(get_src(cell), get_r_dir(), ask)  #runs run_code in the sandbox
+    browser_runtime.queue_cell(cell, get_src(cell))  #runs in the browser: run_code for Python, webR for R
 
 
 #executing code in all cells, or running the entire notebook, looping through the cells and executing each
@@ -307,12 +263,7 @@ def move_cell(i, delta):
 
 #restarting a kernel, clearing all variables and outputs
 def reset_kernel():
-    sandbox.stop_python_kernel() #erases all Python variables (they live in the sandboxed worker)
-    if st.session_state.r_dir:
-        for leftover in ("workspace.RData", "packages.txt"): #erases the saved R workspace
-            path = os.path.join(st.session_state.r_dir, leftover)
-            if os.path.exists(path):
-                os.remove(path)
+    browser_runtime.restart() #erases all Python and R variables (they live in the browser)
     st.session_state.counter = 0 #resetting execution numbering
     for c in st.session_state.cells: #looping through all the cells, and removes outputs and execution numbers
         c["outputs"], c["n"] = [], None
@@ -465,8 +416,6 @@ def render_output(kind, data): #receives an output generated by run_code and dec
 def render_workspace():
     """Draw the notebook. Called from app.py on the Code Workspace page."""
     init_state()
-    if not sandbox.available():
-        st.error(sandbox.OFF_MESSAGE)
     #Sidebar formatting (drawn under app.py's navigation)
     with st.sidebar:
         st.header("Notebook")
@@ -525,6 +474,8 @@ def render_workspace():
 
             if cell["type"] == "markdown":
                 st.markdown(get_src(cell))
+            if cell.get("pending"):
+                st.caption("Running in your browser...")
             for kind, data in cell["outputs"]:
                 render_output(kind, data)
     #creating buttons at the bottom for creating a blank R cell, Python cell, or a markdown cell
@@ -532,3 +483,4 @@ def render_workspace():
     c1.button("+ R", on_click=add_cell, args=("r",))
     c2.button("+ Python", on_click=add_cell, args=("python",))
     c3.button("+ Markdown", on_click=add_cell, args=("markdown",))
+    browser_runtime.mount()  #status line; hands queued cells to the browser
