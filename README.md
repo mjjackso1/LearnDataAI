@@ -9,7 +9,6 @@ Live app: https://learndataai.streamlit.app
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
-python -m pytest tests   # optional: unit tests (pip install pytest)
 ```
 
 The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Code Workspace run without one; the workspace's AI features need it.
@@ -26,11 +25,10 @@ Code Workspace cells run in the student's browser, so the server needs neither R
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
 | course_materials.py | Shared coordination | Dec 2 | Course corpus retrieval (RAG with ChromaDB) and student uploads implemented |
-| tests/ | All members | Dec 4 | Unit tests for the parts that run without OpenAI (see `tests/README.md`) |
 
-## OpenAI API key
+## Secrets
 
-Locally, create `.streamlit/secrets.toml` (already in `.gitignore`):
+The app needs an OpenAI API key and the key that decrypts the course materials. Locally, create `.streamlit/secrets.toml` (already in `.gitignore`):
 
 ```toml
 OPENAI_API_KEY = "your-key"
@@ -41,7 +39,9 @@ OPENAI_API_KEY = "your-key"
 COURSE_CORPUS_KEY = "..."                       # decrypts course_corpus.jsonl.enc
 ```
 
-On Streamlit Community Cloud, add the same lines under the app's **Settings → Secrets**. An `OPENAI_API_KEY` environment variable also works. Keep API keys in Streamlit secrets or environment variables, never in Git.
+On Streamlit Community Cloud, add the same lines under the app's **Settings → Secrets**. Environment variables with the same names also work. Keep keys in Streamlit secrets or environment variables, never in Git.
+
+The app is public and has no login, so anyone with the link can use its AI features on your OpenAI account. Give the app its own OpenAI project key with a monthly spending limit.
 
 ## Review Agent
 
@@ -74,7 +74,7 @@ The page shows both results under **Evidence** and **Interpretation review**. Re
 
 ## Coaching Agent
 
-The student asks a question (typed or recorded), picks a response format and assignment type, and selects **Ask coach**. `coaching_agent.py` answers with `coach(question, mode, assignment_type, evidence_result, review_result, rubric, course_context)`.
+The student asks a question (typed or recorded), picks a response format and assignment type, and selects **Ask coach**. `coaching_agent.py` answers with `coach(question, mode, assignment_type, evidence_result, review_result, rubric, course_context, history)`.
 
 - **Response formats**: Guided hint (leading questions, no answer), Written explanation (3 to 5 numbered steps), or Practice question (a new question, no answer).
 - **Graded work** always gets a guided hint, whatever format was requested, and the coach never writes the interpretation for the student.
@@ -104,14 +104,14 @@ Cells run in the student's own browser, not on the server (`browser_runtime.py`)
 
 - **R cells** run in [webR](https://docs.r-wasm.org/webr/latest/) (R compiled to WebAssembly). One R session per notebook, so variables and loaded packages carry over between cells. Plots, warnings, and errors are shown under the cell. Packages install from the webR repository with `install.packages()`; not every CRAN package is available.
 - **Python cells** run in [Pyodide](https://pyodide.org) (Python compiled to WebAssembly) in a background worker, using Corinthian's `run_code` unchanged: printed output, the last expression's value, pandas tables, and matplotlib charts are shown under the cell, and variables carry over between cells. numpy, pandas, matplotlib, scipy, and other Pyodide packages load automatically when imported.
-- **The first run** of each language downloads it (about 10 seconds for R, 15 for Python on a good connection). After that a cell takes about a second.
+- **The first run** of each language downloads it (about 5 to 10 seconds for R and 10 to 15 for Python on a good connection). After that a cell takes about a second.
 - **When a cell fails**, the error is shown with an AI explanation, suggestions, and corrected code.
 - **`ask("...")` in Python cells** queries the model. The browser sends the question to the app, the app calls the model, and the cell runs again with the answer, so code before the `ask()` call in that cell runs twice. `ask()` is not available in R cells.
 - **Sidebar**: pick the model (14 OpenAI models; the default is the app-wide `OPENAI_MODEL`), generate a cell with the **AI cell assistant**, **Run all**, **Restart kernel** (clears variables in both languages and stops a cell that never finishes), or download the notebook.
 
 **Security**
 
-The server never runs student code, so no cell can reach the OpenAI key, Streamlit secrets, or anything else on the server. The key is never sent to the browser: model calls from `ask()`, error suggestions, and the AI cell assistant are made by the app. Students' code can only affect their own browser tab. Students can still use the model through `ask()`, so a separate OpenAI project key with a spending limit is still a good idea.
+The server never runs student code, so no cell can reach the OpenAI key, Streamlit secrets, or anything else on the server. The key is never sent to the browser: model calls from `ask()`, error suggestions, and the AI cell assistant are made by the app. Students' code can only affect their own browser tab.
 
 ## Course Materials and RAG
 
@@ -120,9 +120,9 @@ The course materials (lectures, homework, labs, worked examples, syllabus, gradi
 `course_materials.py` handles retrieval:
 
 - **Indexing**: when the server starts, the app decrypts the file in memory in the background, embeds each excerpt with OpenAI `text-embedding-3-small`, and stores them in an in-memory ChromaDB collection. This takes about 10 seconds, once per server start. Nothing decrypted is written to disk. If it fails (a missing secret, an OpenAI outage), it is retried a minute later.
-- **Coaching Agent**: each question retrieves the 4 most related excerpts (cosine distance 0.65 or less; title-only slides are skipped) and passes them to the coach, which cites them in a "Source:" line. **Course materials used** under the answer lists the excerpts.
+- **Coaching Agent**: each question retrieves the 4 most related excerpts from the course materials and the student's own uploads (cosine distance 0.65 or less; title-only slides are skipped) and passes them to the coach, which cites them in a "Source:" line. **Course materials used** under the answer lists the excerpts.
 - **Course Materials page**: shows whether the corpus is loaded.
-- **Student uploads**: PDF, Word, PowerPoint, and text files uploaded on the Course Materials page are split into excerpts and indexed in a separate collection for that session only, labeled as the student's own (for example "Your upload (Personal notes): notes.pdf, page 2"). They appear under **Your materials** with a **Remove** button. Other students cannot retrieve them, and they are deleted when the session ends or after 2 hours unused. Images (and PDFs) also get **Explain this image**.
+- **Student uploads**: on the Course Materials page, students pick **Personal notes** or **Other files** and upload PDF, Word (.docx), PowerPoint (.pptx), or .txt files. They are split into excerpts and indexed in a separate collection for that session only, labeled as the student's own (for example "Your upload (Personal notes): notes.pdf, page 2"). They appear under **Your materials** with a **Remove** button. Other students cannot retrieve them, and they are deleted after 2 hours unused or when the server restarts. PNG, JPG, and PDF uploads also get **Explain this image**.
 
 The app is public, so anyone with the link can see course excerpts through the Coaching Agent's answers.
 
@@ -137,6 +137,15 @@ with open("course_corpus.jsonl", "rb") as f:
 open("course_corpus.jsonl.enc", "wb").write(encrypted)
 # Then delete course_corpus.jsonl; never commit the decrypted file.
 ```
+
+## Other project files
+
+| File | Purpose |
+| --- | --- |
+| `requirements.txt` | Python packages, pinned to tested versions with a ceiling at the next major version (minor version for ChromaDB). |
+| `.streamlit/config.toml` | The dark theme (colors, borders, corner radius). `app.py` adds only typography and metric-card styling. |
+| `.devcontainer/devcontainer.json` | GitHub Codespaces setup. Its dev server turns off CORS and XSRF checks so file uploads work through the Codespace's forwarded port; this does not affect the deployed app. |
+| `course_corpus.jsonl.enc` | The encrypted course materials (see above). |
 
 ## Schedule
 
