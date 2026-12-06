@@ -171,7 +171,10 @@ function getWebR(rt, init) {
 
 async function bitmapToBase64(bitmap) {
   const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#ffffff";  // R plots are transparent; a white background keeps labels readable on the dark theme
+  ctx.fillRect(0, 0, bitmap.width, bitmap.height);
+  ctx.drawImage(bitmap, 0, 0);
   const blob = await canvas.convertToBlob({ type: "image/png" });
   const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
