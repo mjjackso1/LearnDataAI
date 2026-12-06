@@ -1,22 +1,36 @@
-# Owner: Corinthian Ewesuedo
-# TODO: connect Deepnote Notebooks API and return R execution output to UI. - correction: building it from ground up, Deepnote Notebooks required payment
+#Now includes both Python and R as well as suggestions for the user for both languages
 import ast
 import base64
 import contextlib
+import glob
 import io
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import traceback
 import uuid
+import streamlit as st
+
+from openai import OpenAI
+
+@st.cache_resource
+def get_openai_client(api_key):
+    return OpenAI(api_key=api_key)
 
 os.environ.setdefault("MPLBACKEND", "Agg")  # headless matplotlib
 
-import streamlit as st
-import matplotlib.pyplot as plt
-PROVIDERS = {
-    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"} 
 
+def run_code(src, ns):
+    import matplotlib.pyplot as plt
+PROVIDERS = {
+    "OpenAI": {"env": "OPENAI_API_KEY", "model": "gpt-4o"}
+    
 }
+
+#giving the cells different languages, both R and Python
+LANGS = {"python": "Python", "r": "R", "markdown": "Markdown"}
 
 st.set_page_config(page_title="LLM Notebook", layout="wide")
 
@@ -42,7 +56,8 @@ def ask(prompt, system="You are a helpful assistant.", max_tokens=1024, history=
 
         messages = [{"role": "system", "content": system}] + history
         messages.append({"role": "user", "content": prompt})
-        resp = OpenAI(api_key=key).chat.completions.create(
+        client = get_openai_client(key)
+        resp = client.chat.completions.create(
             model=model, messages=messages, max_completion_tokens=max_tokens
         )
         return resp.choices[0].message.content or ""
@@ -84,10 +99,144 @@ def run_code(src, ns):
                 outputs.append(("image", img.getvalue()))
             plt.close("all")
     except Exception:
+        err = traceback.format_exc()
         if buf.getvalue():
             outputs.append(("text", buf.getvalue()))
-        outputs.append(("error", traceback.format_exc()))
+        outputs.append(("error", err))
+        try:
+            suggestions = ask(
+                prompt=f"""
+The following Python code produced an error.
+
+Code:
+{src}
+
+Error:
+{err}
+
+Provide:
+1. A short explanation of the error.
+2. At least 5 concrete suggestions.
+3. A corrected code example if possible.
+""",
+                system="You are a Python debugging assistant.",
+                max_tokens=1000
+            )
+            outputs.append(("text", suggestions))
+        except Exception:
+            pass
+
     return outputs
+    
+
+#R cannot run inside the Python process the way exec() does, so every R cell is run with the
+#`Rscript` command line tool (R must be installed and on your PATH). Since each Rscript call is
+#a brand new R process, we fake a persistent kernel: before a cell runs we load the workspace
+#saved by the previous R cell, and after it runs we save the workspace again (plus the list of
+#attached packages, so a library() call in cell 1 still works in cell 2).
+#Plots are captured by pointing R's png() device at a temp folder and reading the files back.
+
+#An R version of ask(), so R cells can talk to the LLM too. It needs R >= 4.1 and the httr2 package
+#(install.packages("httr2")). The key and model name are passed in as environment variables.
+R_ASK = '''
+ask <- function(prompt, system = "You are a helpful assistant.",
+                model = Sys.getenv("LLM_MODEL"), max_tokens = 1024) {
+  if (!requireNamespace("httr2", quietly = TRUE))
+    stop("ask() needs the httr2 package: install.packages('httr2')")
+  resp <- httr2::request("https://api.openai.com/v1/chat/completions") |>
+    httr2::req_auth_bearer_token(Sys.getenv("OPENAI_API_KEY")) |>
+    httr2::req_body_json(list(
+      model = model, max_completion_tokens = max_tokens,
+      messages = list(list(role = "system", content = system),
+                      list(role = "user", content = prompt))
+    )) |>
+    httr2::req_perform()
+  httr2::resp_body_json(resp)$choices[[1]]$message$content
+}
+'''
+
+BASE_PKGS = 'c("stats", "graphics", "grDevices", "utils", "datasets", "methods", "base")'
+
+
+def run_r(src, workdir, timeout=120):
+    """Run one R cell with Rscript, keeping variables and packages between cells."""
+    rscript = shutil.which("Rscript")
+    if not rscript:
+        return [(
+    "error",
+    "Rscript was not found. Install R (https://cran.r-project.org) and make sure Rscript is on your PATH."
+)]
+
+    fwd = lambda name: os.path.join(workdir, name).replace("\\", "/")  # R wants forward slashes
+    ws, pk, plots = fwd("workspace.RData"), fwd("packages.txt"), fwd("plot_%03d.png")
+
+    for old in glob.glob(os.path.join(workdir, "plot_*.png")):  # clear plots from the last run
+        os.remove(old)
+
+    #The script is: restore state -> define ask() -> open plot device -> USER CODE -> save state.
+    #Rscript prints visible top-level values by itself, which gives us the Jupyter-style output.
+    script = (
+        f'.ws <- "{ws}"; .pk <- "{pk}"\n'
+        'if (file.exists(.ws)) load(.ws)\n'
+        + R_ASK +
+        f'png("{plots}", width = 900, height = 600, res = 110)\n'
+        + src + "\n"
+        'invisible(dev.off())\n'
+        'save.image(.ws)\n'
+    )
+    script_path = os.path.join(workdir, "cell.R")
+    with open(script_path, "w", encoding="utf-8") as f:
+        f.write(script)
+
+    env = dict(os.environ)
+    env["LLM_MODEL"] = st.session_state.get("model") or PROVIDERS["OpenAI"]["model"]
+    try:
+        env["OPENAI_API_KEY"] = _api_key("OpenAI")
+    except RuntimeError:
+        pass  # only a problem if the R code actually calls ask()
+
+    outputs = []
+    try:
+        proc = subprocess.run([rscript, script_path], capture_output=True, text=True,
+                              timeout=timeout, env=env, cwd=workdir)
+    except subprocess.TimeoutExpired:
+        return [("error", f"R cell timed out after {timeout} seconds.")]
+
+    if proc.stdout.strip():
+        outputs.append(("text", proc.stdout))
+    if proc.stderr.strip():
+        if proc.returncode != 0:
+            outputs.append(("error", proc.stderr))
+            # A non-zero exit code means the R code failed; otherwise stderr is just messages/warnings.
+            try:
+                suggestions = ask(
+                    prompt=f"""
+The following R code failed.
+
+Code:
+{src}
+
+Error:
+{proc.stderr}
+
+Provide:
+1. A short explanation.
+2. At least 5 suggestions.
+3. Corrected R code if possible.
+""",
+                    system="You are an expert R debugging assistant.",
+                    max_tokens=1000
+                )
+                outputs.append(("text", suggestions))
+            except Exception:
+                pass
+    else:
+        outputs.append(("text", proc.stderr))
+    for png in sorted(glob.glob(os.path.join(workdir, "plot_*.png"))):
+        with open(png, "rb") as f:
+            outputs.append(("image", f.read()))
+    return outputs
+
 
 #The exeception above converts the source code into an Abstract Syntax Tree, initializing a variable to store the last expression,
 #and then checking whether the last statement was an expression. Then it removes the final expression from the AST and saves it separately.
@@ -108,11 +257,20 @@ if "ns" not in st.session_state:
     st.session_state.ns = fresh_namespace()
     st.session_state.cells = []
     st.session_state.counter = 0
+    st.session_state.r_dir = None #scratch folder for the R kernel
+
+def get_r_dir():
+    if st.session_state.r_dir is None:
+        st.session_state.r_dir = tempfile.mkdtemp(
+            prefix="llm_notebook_r"
+        )
+    return st.session_state.r_dir
+
 
 #In this function we have three parameters: kind, which is for the code, the source, which is the initial content, and index, which is the insertion position
 #First we create the cell metadata using uuid, which is a universally unique identifier, or a bit number to uniquely identify information across systems.
 #Then we generate a random ID using uuid with each cell getting a unique identifier. Then we store cell codes separately which leads to storing the actual code text.
-def add_cell(kind="code", source="", index=None):
+def add_cell(kind="python", source="", index=None):
     cell = {"id": uuid.uuid4().hex[:8], "type": kind, "outputs": [], "n": None}
     st.session_state[f"src_{cell['id']}"] = source
     cells = st.session_state.cells #adds cells to notebook
@@ -122,14 +280,18 @@ def add_cell(kind="code", source="", index=None):
 def get_src(cell):
     return st.session_state.get(f"src_{cell['id']}", "")
 
-#Next, we execute one notebook cell, skipping non-code cells. In other words, this gets code from the cell
-#executes it, uses the shared namespace and stores outputs.
+#Next, we execute one notebook cell, skipping markdown cells. In other words, this gets code from the cell,
+#sends it to the Python or R runner, and stores the outputs.
 def run_cell(cell):
-    if cell["type"] != "code":
+    if cell["type"] == "markdown":
         return
     st.session_state.counter += 1
     cell["n"] = st.session_state.counter #stores execution number
-    cell["outputs"] = run_code(get_src(cell), st.session_state.ns)
+    if cell["type"] == "r":
+        cell["outputs"] = run_r(get_src(cell), get_r_dir())
+    else:
+        cell["outputs"] = run_code(get_src(cell), st.session_state.ns)
+
 
 #executing code in all cells, or running the entire notebook, looping through the cells and executing each
 def run_all():
@@ -149,7 +311,12 @@ def move_cell(i, delta):
 
 #restarting a kernel, clearing all variables and outputs
 def reset_kernel():
-    st.session_state.ns = fresh_namespace() #erases all variables
+    st.session_state.ns = fresh_namespace() #erases all Python variables
+    if st.session_state.r_dir:
+        for leftover in ("workspace.RData", "packages.txt"): #erases the saved R workspace
+            path = os.path.join(st.session_state.r_dir, leftover)
+            if os.path.exists(path):
+                os.remove(path)
     st.session_state.counter = 0 #resetting execution numbering
     for c in st.session_state.cells: #looping through all the cells, and removes outputs and execution numbers
         c["outputs"], c["n"] = [], None
@@ -158,7 +325,7 @@ def reset_kernel():
 def notebook_context(max_chars=6000):
     """Serialize the notebook so the LLM can see what exists so far."""
     parts = [] #storage list
-    for c in st.session_state.cells: #processing each cell
+    for c in st.session_state.cells[-10:]: #processing each cell
         parts.append(f"[{c['type']}]\n{get_src(c)}") #adding cell source
         for kind, data in c["outputs"]: #looping through the outputs of the current cell
             if kind in ("text", "error"): #handling printed outputs, tracebacks, text and error outputs
@@ -171,36 +338,110 @@ def notebook_context(max_chars=6000):
 
 #so, first we define a function that asks the LLM to create a new notebook cell automatically
 def generate_cell():
+
     request = st.session_state.get("gen_request", "").strip()
+
     if not request:
         return
-    system = (
-        "You write Python code for one cell of a Jupyter-style notebook. "
-        "Variables from earlier cells are already in scope. "
-        "A helper `ask(prompt)` calls an LLM and returns a string. "
-        "Return ONLY code, no markdown fences, no explanation."
-    )
-    prompt = f"Notebook so far:\n{notebook_context()}\n\nWrite a new cell that does: {request}"
-    try: #here we call the LLM, AI model
-        code = ask(prompt, system=system, max_tokens=1500).strip()
-        if code.startswith("```"):
-            code = code.split("\n", 1)[1].rsplit("```", 1)[0]
-        add_cell("code", code)
+
+    lang = st.session_state.get("gen_lang", "python")
+
+    system = f"""
+You are generating code for a notebook cell.
+
+The language has already been chosen by the user.
+
+REQUIRED LANGUAGE: {LANGS[lang]}
+
+Rules:
+1. Generate ONLY {LANGS[lang]} code.
+2. Never generate Python when the language is R.
+3. Never generate R when the language is Python.
+4. Return code only.
+5. No markdown fences.
+6. No explanations.
+
+Additional rules for R:
+- Prefer base R whenever possible.
+- Avoid external packages unless necessary.
+- If using a package, check whether it is installed first.
+- When an external package is required, use:
+
+if (!requireNamespace("package_name", quietly = TRUE)) {{
+    install.packages("package_name")
+}}
+
+before calling library(package_name).
+
+"""
+
+    prompt = f"""
+Language: {LANGS[lang]}
+
+Notebook context:
+
+{notebook_context()}
+
+Task:
+
+{request}
+
+Generate a single {LANGS[lang]} notebook cell.
+Output only code.
+"""
+
+    try:
+
+        code = ask(
+            prompt,
+            system=system,
+            max_tokens=1500
+        ).strip()
+
+        if lang == "r":
+            bad_tokens = [
+                "import ",
+                "def ",
+                "print(",
+                "plt.",
+                "pd.",
+                "np."
+            ]
+
+            if any(tok in code for tok in bad_tokens):
+                raise ValueError(
+                    "Expected R code but model returned Python."
+                )
+
+        elif lang == "python":
+
+            if "<-" in code:
+                raise ValueError(
+                    "Expected Python code but model returned R."
+                )
+
+        add_cell(lang, code)
+
         st.session_state.gen_error = None
+
     except Exception as e:
         st.session_state.gen_error = str(e)
-
 #And here we convert the notebook into a real Jupyter notebook file or format
 #Loading Jupyter noteboook library, importing notebook constructors used to build notebook structure
 def to_ipynb():
     import nbformat
     from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
-
-    nb = new_notebook(cells=[ #creating empty notebook object/creating list of notebook cells
-        (new_code_cell if c["type"] == "code" else new_markdown_cell)(get_src(c))
-        for c in st.session_state.cells #looping through all streamlit cells, choosing constructor and filling cell with source text
-    ])
-    return nbformat.writes(nb) #returning output from LLM to notebook block
+    cells = []
+    if any(c["type"] == "r" for c in st.session_state.cells):
+        cells.append(new_code_cell("%load_ext rpy2.ipython"))
+    for c in st.session_state.cells: #looping through all streamlit cells, choosing constructor and filling cell with source text
+        if c["type"] == "markdown":
+            cells.append(new_markdown_cell(get_src(c)))
+        elif c["type"] == "r":
+            cells.append(new_code_cell("%%R\n" + get_src(c)))
+        else:
+            cells.append(new_code_cell(get_src(c)))
+    return nbformat.writes(new_notebook(cells=cells)) #returning output from LLM to notebook block
 
 
 #Sidebar formatting
@@ -212,6 +453,8 @@ with st.sidebar:
         st.text_input(f"{provider} API key", type="password", key="api_key")
 
     st.subheader("AI cell assistant")
+    st.selectbox("Language of the new cell", ["python", "r"], key="gen_lang",
+                 format_func=lambda k: LANGS[k])
     st.text_area("Describe the cell you want", key="gen_request", height=100)
     st.button("Generate cell", on_click=generate_cell, use_container_width=True)
     if st.session_state.get("gen_error"):
@@ -254,37 +497,38 @@ st.title("LLM Notebook")
 
 if not st.session_state.cells: #creating the first cell here, if notebook is empty
     add_cell(
-        "code",
-        'reply = ask("Write a haiku about notebooks.")\nprint(reply)',
+        "python", ""
     )
+
 
 for i, cell in enumerate(st.session_state.cells): #looping through every notebook cell
     cid = cell["id"]
     with st.container(border=True): #creating a container or border box for each cell
         label = f"In [{cell['n']}]" if cell["n"] else "In [ ]" #Jupyter stype labels In[]
-        left, mid = st.columns([1, 11]) #two column layout
-        left.caption(label if cell["type"] == "code" else "Markdown")
+        left, mid = st.columns([2, 10]) #two column layout
+        left.caption(f"{label} · {LANGS[cell['type']]}" if cell["type"] != "markdown" else "Markdown")
 
         st.text_area(
             "cell", key=f"src_{cid}", label_visibility="collapsed",
             height=max(100, 24 * (get_src(cell).count("\n") + 2)),
         )
-        #control buttons for the cells ie. run, delete
-        b = st.columns([1, 1, 1, 1, 1, 6])
+        #control buttons for the cells ie. run, delete, and the language picker for this cell
+        b = st.columns([1, 1, 1, 1, 2, 4])
         b[0].button("Run", key=f"run_{cid}", on_click=run_cell, args=(cell,))
         b[1].button("↑", key=f"up_{cid}", on_click=move_cell, args=(i, -1))
         b[2].button("↓", key=f"dn_{cid}", on_click=move_cell, args=(i, 1))
         b[3].button("Del", key=f"del_{cid}", on_click=delete_cell, args=(i,))
-        b[4].button(
-            "M↔C", key=f"ty_{cid}",
-            on_click=lambda c=cell: c.update(type="markdown" if c["type"] == "code" else "code"),
+        cell["type"] = b[4].selectbox(  #switching a cell between Python, R and Markdown
+            "Language", list(LANGS), index=list(LANGS).index(cell["type"]),
+            format_func=lambda k: LANGS[k], key=f"lang_{cid}", label_visibility="collapsed",
         )
 
         if cell["type"] == "markdown":
             st.markdown(get_src(cell))
         for kind, data in cell["outputs"]:
             render_output(kind, data)
-#creating buttons at the bottom for creating a blank code cell or adding a markdown cell
-c1, c2, _ = st.columns([1, 1, 6])
-c1.button("+ Code", on_click=add_cell, args=("code",))
-c2.button("+ Markdown", on_click=add_cell, args=("markdown",))
+#creating buttons at the bottom for creating a blank Python cell, R cell, or a markdown cell
+c1, c2, c3, _ = st.columns([1, 1, 1.4, 5])
+c1.button("+ Python", on_click=add_cell, args=("python",))
+c2.button("+ R", on_click=add_cell, args=("r",))
+c3.button("+ Markdown", on_click=add_cell, args=("markdown",))
