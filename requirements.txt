@@ -7,3 +7,7 @@ numpy
 nbformat
 pandas
 
+cryptography  # decrypts course_corpus.jsonl.enc
+chromadb  # course materials search (RAG)
+python-docx
+python-pptx

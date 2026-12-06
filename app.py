@@ -4,6 +4,7 @@ import streamlit as st
 
 
 from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
+import course_materials
 from code_workspace import render_workspace
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
@@ -177,11 +178,12 @@ elif page == "Coaching Agent":
             st.warning("Enter a question first.")
         else:
             with st.spinner("The coach is thinking..."):
+                hits = course_materials.retrieve(question)  # RAG: course corpus + student uploads
                 answer = coach(question, mode, assignment, evidence_result=evidence,
                                review_result=review,
-                               course_context=[course_image_context(course_image)]
-                               if course_image else None)
-            answer["request"] = question
+                               course_context=([course_image_context(course_image)] if course_image else [])
+                               + course_materials.as_course_context(hits) or None)
+            answer["request"], answer["sources"] = question, hits
             st.session_state["coach_answer"] = answer
             st.session_state.pop("coach_illustration", None)
     if explain.button("Explain my chart / course image", use_container_width=True,
@@ -201,6 +203,7 @@ elif page == "Coaching Agent":
             st.caption(f"Response format: {answer['mode']}")
             st.markdown(answer["response"])
             listen_button(answer["response"], key="coach_answer")
+            course_materials.show_sources(answer.get("sources"))
             # Jamie: example chart, created once per answer.
             if "coach_illustration" not in st.session_state:
                 with st.spinner("Drawing an example chart..."):
@@ -222,11 +225,13 @@ elif page == "Code Workspace":
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
     st.title("Course Materials")
-    st.caption("Select instructor resources or personal notes for later knowledge-base integration.")
+    st.caption("Search the course materials, or add your own files for the Coaching Agent to use.")
+    course_materials.corpus_search_ui()
     source = st.radio("Material type", ["Instructor materials", "Personal notes"], horizontal=True)
     files = st.file_uploader("Upload materials", type=["pdf", "txt", "docx", "pptx", "png", "jpg"],
                              accept_multiple_files=True)
     if files:
         # Jamie: explain course images; read images become available on the coach page.
         explain_course_files(files, source)
-        st.info("Files are selected in this session only; ChromaDB storage is not connected yet.")
+        course_materials.uploads_ui(files, source)
+        st.info("Your files are kept for this session only, and only you can search them.")

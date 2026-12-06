@@ -24,7 +24,7 @@ Code Workspace cells run in the student's browser, so the server needs neither R
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
-| course_materials.py | Shared coordination | Dec 2 | Placeholder |
+| course_materials.py | Shared coordination | Dec 2 | Course corpus search (RAG with ChromaDB) and student uploads implemented |
 | tests/README.md | All members | Dec 4 | Not started |
 
 ## OpenAI API key
@@ -37,6 +37,7 @@ OPENAI_API_KEY = "your-key"
 # OPENAI_TRANSCRIBE_MODEL = "gpt-4o-mini-transcribe"  # optional: speech-to-text
 # OPENAI_TTS_MODEL = "gpt-4o-mini-tts"          # optional: text-to-speech
 # OPENAI_TTS_VOICE = "coral"                    # optional: read-aloud voice
+COURSE_CORPUS_KEY = "..."                       # decrypts course_corpus.jsonl.enc
 ```
 
 On Streamlit Community Cloud, add the same lines under the app's **Settings → Secrets**. An `OPENAI_API_KEY` environment variable also works. Keep API keys in Streamlit secrets or environment variables, never in Git.
@@ -109,9 +110,18 @@ Cells run in the student's own browser, not on the server (`browser_runtime.py`)
 
 The server never runs student code, so no cell can reach the OpenAI key, Streamlit secrets, or anything else on the server. The key is never sent to the browser: model calls from `ask()`, error suggestions, and the AI cell assistant are made by the app. Students' code can only affect their own browser tab. Students can still use the model through `ask()`, so a separate OpenAI project key with a spending limit is still a good idea.
 
-## Course Materials
+## Course Materials and RAG
 
-Students choose **Instructor materials** or **Personal notes** and upload files. Each PNG, JPG, JPEG, or PDF gets an **Explain this image** button that reads the image and shows the coach's explanation with a **Listen** button. Uploads are kept for the current session only; ChromaDB storage (`course_materials.py`) is not connected yet.
+The course materials (lectures, homework, labs, worked examples, syllabus, grading criteria, and final project: 655 excerpts from 67 files) are in `course_corpus.jsonl.enc`. They are the instructor's copyrighted materials, so the file is encrypted with Fernet and only the app can read it, using the `COURSE_CORPUS_KEY` secret. Never commit the decrypted corpus or the key.
+
+`course_materials.py` handles retrieval:
+
+- **Indexing**: the first time course materials are needed, the app decrypts the file in memory, embeds each excerpt with OpenAI `text-embedding-3-small`, and stores them in an in-memory ChromaDB collection. This takes about 10 seconds and happens once per server start. Nothing decrypted is written to disk.
+- **Coaching Agent**: each question retrieves the 4 most related excerpts (cosine distance 0.65 or less; title-only slides are skipped) and passes them to the coach, which cites them in a "Source:" line. **Course materials used** under the answer lists the excerpts.
+- **Course Materials page**: shows that the corpus is loaded and has a search box with a topic filter.
+- **Student uploads**: PDF, Word, PowerPoint, and text files uploaded on the Course Materials page are split into excerpts and indexed in a separate collection for that session only, labeled with the material type the student picked (for example "Personal notes: notes.pdf, page 2"). Other students cannot retrieve them, and they are gone when the session ends. Images (and PDFs) also get **Explain this image**.
+
+The app is public, so anyone with the link can search the course excerpts.
 
 ## Schedule
 
