@@ -24,7 +24,7 @@ Main functions:
     retrieve(query, k, topic)  -> list of {"id", "source", "topic", "text", "distance"}
     as_course_context(hits)    -> the list coach(course_context=...) expects
     add_uploads(files, label)  -> index the student's uploaded files for this session
-UI helpers used by app.py: corpus_search_ui(), uploads_ui(files, label), show_sources(hits).
+UI helpers used by app.py: corpus_status_ui(), uploads_ui(files, label), show_sources(hits).
 All of them never raise: problems come back as status "error" or an empty list.
 """
 from __future__ import annotations
@@ -134,11 +134,6 @@ def corpus_status() -> dict:
     files = {_file_name(r["source"]) for r in index["records"]}
     return {"status": index["status"], "error": index["error"],
             "excerpts": len(index["records"]), "files": len(files)}
-
-
-def topics() -> list:
-    """The corpus topics (e.g. "lecture", "homework 03"), for filters."""
-    return sorted({r.get("topic", "") for r in _index()["records"] if r.get("topic")})
 
 
 def _query(collection, query, k, where=None):
@@ -294,8 +289,8 @@ def add_uploads(files, label: str) -> list:
 # ---------------------------------------------------------------------------
 # UI helpers for app.py
 # ---------------------------------------------------------------------------
-def corpus_search_ui() -> None:
-    """Course corpus status and a search box (Course Materials page)."""
+def corpus_status_ui() -> None:
+    """One line saying whether the course materials are loaded (Course Materials page)."""
     status = corpus_status()
     if status["status"] != "ok":
         st.warning(f"Course materials are unavailable: {status['error']}")
@@ -303,17 +298,6 @@ def corpus_search_ui() -> None:
     st.caption(f"Course materials loaded: {status['excerpts']} excerpts from {status['files']} course "
                "files (lectures, homework, labs, worked examples, syllabus, and final project). "
                "The Coaching Agent uses them, plus anything you add below, to answer your questions.")
-    left, right = st.columns([3, 1])
-    query = left.text_input("Search course materials", key="corpus_search",
-                            placeholder="e.g. how to make a histogram with ggplot")
-    topic = right.selectbox("Topic", ["All"] + topics(), key="corpus_topic")
-    if query.strip():
-        hits = retrieve(query, k=5, topic=None if topic == "All" else topic)
-        if not hits:
-            st.info("No closely related course material was found.")
-        for hit in hits:
-            with st.expander(hit["source"]):
-                st.text(hit["text"])
 
 
 def uploads_ui(files, label: str) -> None:

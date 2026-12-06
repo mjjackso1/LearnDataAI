@@ -225,8 +225,8 @@ elif page == "Code Workspace":
 elif page == "Course Materials":
     st.markdown('<p class="small-label">Workspace / Resources</p>', unsafe_allow_html=True)
     st.title("Course Materials")
-    st.caption("Search the course materials, or add your own files for the Coaching Agent to use.")
-    course_materials.corpus_search_ui()
+    st.caption("Add your own files for the Coaching Agent to use alongside the course materials.")
+    course_materials.corpus_status_ui()
     source = st.radio("Material type", ["Instructor materials", "Personal notes"], horizontal=True)
     files = st.file_uploader("Upload materials", type=["pdf", "txt", "docx", "pptx", "png", "jpg"],
                              accept_multiple_files=True)

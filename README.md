@@ -118,10 +118,10 @@ The course materials (lectures, homework, labs, worked examples, syllabus, gradi
 
 - **Indexing**: the first time course materials are needed, the app decrypts the file in memory, embeds each excerpt with OpenAI `text-embedding-3-small`, and stores them in an in-memory ChromaDB collection. This takes about 10 seconds and happens once per server start. Nothing decrypted is written to disk.
 - **Coaching Agent**: each question retrieves the 4 most related excerpts (cosine distance 0.65 or less; title-only slides are skipped) and passes them to the coach, which cites them in a "Source:" line. **Course materials used** under the answer lists the excerpts.
-- **Course Materials page**: shows that the corpus is loaded and has a search box with a topic filter.
+- **Course Materials page**: shows whether the corpus is loaded.
 - **Student uploads**: PDF, Word, PowerPoint, and text files uploaded on the Course Materials page are split into excerpts and indexed in a separate collection for that session only, labeled with the material type the student picked (for example "Personal notes: notes.pdf, page 2"). Other students cannot retrieve them, and they are gone when the session ends. Images (and PDFs) also get **Explain this image**.
 
-The app is public, so anyone with the link can search the course excerpts.
+The app is public, so anyone with the link can see course excerpts through the Coaching Agent's answers.
 
 ## Schedule
 
