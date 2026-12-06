@@ -1,5 +1,5 @@
 # Shared integration: coordinate with review and coaching agent owners.
-# Retrieves approved course materials with ChromaDB (RAG) for the agents.
+# Retrieves course materials and students' own uploads with ChromaDB (RAG) for the Coaching Agent.
 """Course corpus retrieval (RAG) with ChromaDB.
 
 The course materials (lectures, homework, labs, worked examples, syllabus, grading
@@ -7,9 +7,11 @@ criteria, final project) are in course_corpus.jsonl.enc, encrypted with Fernet
 because they are the instructor's copyrighted materials. The key is the
 COURSE_CORPUS_KEY Streamlit secret.
 
-At first use the app decrypts the file in memory, embeds every excerpt with OpenAI
-(text-embedding-3-small), and indexes them in an in-memory ChromaDB collection,
-once per server process. Nothing decrypted is written to disk.
+When the server starts (warm_up(), called from app.py), the app decrypts the file in
+memory, embeds every excerpt with OpenAI (text-embedding-3-small), and indexes them in an
+in-memory ChromaDB collection, once per server process. Nothing decrypted is written to
+disk. If that fails (for example a missing secret or an OpenAI outage), it is retried a
+minute later instead of staying broken until the app is rebooted.
 
 Each record in the corpus: {"id", "source", "topic", "text"}, already split into
 excerpts (median ~300 characters).
@@ -17,14 +19,17 @@ excerpts (median ~300 characters).
 Students can also add their own files (Course Materials page). Their text is split
 into excerpts and indexed in a separate ChromaDB collection for that browser session
 only, so no other student can retrieve it. retrieve() searches both and labels the
-student's excerpts with the material type they chose ("Personal notes: file.pdf").
+student's excerpts as theirs ("Your upload (Personal notes): file.pdf, page 2").
+Students can remove a file from the "Your materials" list; collections of sessions
+idle for UPLOAD_IDLE_SECONDS are deleted to free memory.
 
 Main functions:
     corpus_status()            -> {"status": "ok"|"error", "error", "excerpts", "files"}
     retrieve(query, k, topic)  -> list of {"id", "source", "topic", "text", "distance"}
     as_course_context(hits)    -> the list coach(course_context=...) expects
     add_uploads(files, label)  -> index the student's uploaded files for this session
-UI helpers used by app.py: corpus_status_ui(), uploads_ui(files, label), show_sources(hits).
+UI helpers used by app.py: warm_up(), corpus_status_ui(), uploads_ui(files, label),
+show_sources(hits).
 All of them never raise: problems come back as status "error" or an empty list.
 """
 from __future__ import annotations
@@ -33,6 +38,8 @@ import hashlib
 import json
 import os
 import re
+import threading
+import time
 import uuid
 
 import streamlit as st
@@ -49,7 +56,10 @@ MIN_CHARS = 80       # shorter excerpts (slide titles such as "An Example in R")
 UPLOAD_CHUNK_CHARS = 900
 MAX_UPLOAD_EXCERPTS = 300  # per file, to bound embedding time and cost
 UPLOADS_KEY = "course_uploads"  # session state: {"collection": name, "files": {hash: {...}}}
+UPLOAD_IDLE_SECONDS = 2 * 3600  # a session's uploads are deleted after this long unused
 EMBED_BATCH = 200
+RETRY_SECONDS = 60  # after a failed load, wait this long before trying again
+EMBED_KEY_ENV = "CHROMA_OPENAI_API_KEY"  # where ChromaDB's OpenAI embedding function reads the key
 
 
 def _corpus_key() -> str | None:
@@ -94,23 +104,29 @@ def load_corpus() -> dict:
     return {"status": "ok", "error": None, "records": records}
 
 
-@st.cache_resource(show_spinner="Loading course materials (first use only)...")
-def _index() -> dict:
-    """Decrypt, embed, and index the corpus once per server process."""
+# One index per server process, shared by every session. Module state (not st.cache_resource)
+# so that a failure is retried after RETRY_SECONDS instead of being cached until a reboot.
+_lock = threading.Lock()
+_state = {"index": None, "failure": None, "failed_at": 0.0, "warming": None}
+_uploads = {"lock": threading.Lock(), "last_used": {}}  # upload collection name -> last use time
+
+
+def _build_index() -> dict:
+    """Decrypt, embed, and index the corpus. Raises RuntimeError with a message on failure."""
     loaded = load_corpus()
     if loaded["status"] != "ok":
-        return {**loaded, "collection": None, "client": None}
+        raise RuntimeError(loaded["error"])
     api_key = get_openai_api_key()
     if not api_key:
-        return {"status": "error", "error": "OpenAI API key not configured.", "records": [],
-                "collection": None, "client": None}
+        raise RuntimeError("OpenAI API key not configured.")
     try:
         import chromadb
         from chromadb.config import Settings
         from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
 
+        os.environ[EMBED_KEY_ENV] = api_key  # server process only; no student code runs here
         client = chromadb.EphemeralClient(Settings(anonymized_telemetry=False))
-        embed = OpenAIEmbeddingFunction(api_key=api_key, model_name=EMBEDDING_MODEL)
+        embed = OpenAIEmbeddingFunction(api_key_env_var=EMBED_KEY_ENV, model_name=EMBEDDING_MODEL)
         collection = client.get_or_create_collection(
             COLLECTION, metadata={"hnsw:space": "cosine"}, embedding_function=embed)
         records = loaded["records"]
@@ -122,10 +138,38 @@ def _index() -> dict:
                 metadatas=[{"source": r["source"], "topic": r.get("topic", ""),
                             "file": _file_name(r["source"])} for r in batch])
     except Exception as exc:
-        return {"status": "error", "error": f"Could not index the course materials: {exc}",
-                "records": [], "collection": None, "client": None}
+        raise RuntimeError(f"Could not index the course materials: {exc}") from exc
     return {"status": "ok", "error": None, "records": records, "collection": collection,
             "client": client, "embed": embed}
+
+
+def _index() -> dict:
+    """The shared index, built on first use. On failure: {"status": "error", ...}."""
+    if _state["index"] is not None:
+        return _state["index"]
+    if _state["failure"] and time.time() - _state["failed_at"] < RETRY_SECONDS:
+        return _state["failure"]
+    with _lock:  # one build at a time; others wait for it
+        if _state["index"] is None and not (
+                _state["failure"] and time.time() - _state["failed_at"] < RETRY_SECONDS):
+            try:
+                _state["index"], _state["failure"] = _build_index(), None
+            except Exception as exc:
+                _state["failure"] = {"status": "error", "error": str(exc), "records": [],
+                                     "collection": None, "client": None}
+                _state["failed_at"] = time.time()
+    return _state["index"] or _state["failure"]
+
+
+def warm_up() -> None:
+    """Start building the index in the background, so the first student does not wait."""
+    if _state["warming"] is None and _state["index"] is None:
+        _state["warming"] = threading.Thread(target=_index, daemon=True, name="course-materials-index")
+        _state["warming"].start()
+
+
+def is_ready() -> bool:
+    return _state["index"] is not None
 
 
 def corpus_status() -> dict:
@@ -180,16 +224,49 @@ def _uploads_state() -> dict:
                                                      "files": {}})
 
 
+def _purge_idle_uploads(client) -> None:
+    """Delete upload collections of sessions that have been idle for UPLOAD_IDLE_SECONDS."""
+    cutoff = time.time() - UPLOAD_IDLE_SECONDS
+    with _uploads["lock"]:
+        for name, last_used in list(_uploads["last_used"].items()):
+            if last_used < cutoff:
+                try:
+                    client.delete_collection(name)
+                except Exception:
+                    pass
+                del _uploads["last_used"][name]
+
+
 def _uploads_collection(create: bool = True):
     """This session's ChromaDB collection of uploaded excerpts (None if not available)."""
     index = _index()
     if index.get("client") is None:
         return None
+    _purge_idle_uploads(index["client"])
     state = _uploads_state()
-    if not create and not state["files"]:
-        return None
+    with _uploads["lock"]:
+        known = state["collection"] in _uploads["last_used"]
+        if state["files"] and not known:
+            state["files"] = {}  # deleted after being idle; the student can add the files again
+        if not create and not state["files"]:
+            return None
+        _uploads["last_used"][state["collection"]] = time.time()
     return index["client"].get_or_create_collection(
         state["collection"], metadata={"hnsw:space": "cosine"}, embedding_function=index["embed"])
+
+
+def remove_upload(digest: str) -> None:
+    """Remove one uploaded file from this session's materials."""
+    state = _uploads_state()
+    state.setdefault("removed", set()).add(digest)
+    entry = state["files"].pop(digest, None)
+    if entry and entry.get("ids"):
+        try:
+            collection = _uploads_collection()
+            if collection is not None:
+                collection.delete(ids=entry["ids"])
+        except Exception:
+            pass
 
 
 def _chunks(text: str, size: int = UPLOAD_CHUNK_CHARS) -> list:
@@ -241,10 +318,18 @@ def add_uploads(files, label: str) -> list:
     """Index the student's uploaded files for this session (each file once).
     Input: the list from st.file_uploader and the material type, e.g. "Personal notes".
     Output: [{"name", "status": "ok"|"error"|"skipped", "excerpts", "error"}]."""
+    if files:
+        _uploads_collection(create=False)  # forget files whose collection was deleted while idle
     state, results = _uploads_state(), []
+    current = {hashlib.sha256(upload.getvalue()).hexdigest() for upload in files or []}
+    # Files removed from "Your materials" stay out while they are still in the uploader.
+    removed = state.setdefault("removed", set())
+    removed &= current
     for upload in files or []:
         name, data = upload.name or "file", upload.getvalue()
         digest = hashlib.sha256(data).hexdigest()
+        if digest in removed:
+            continue
         if digest in state["files"]:
             results.append(state["files"][digest])
             continue
@@ -259,13 +344,15 @@ def add_uploads(files, label: str) -> list:
             continue
         ids, docs, metas = [], [], []
         for location, text in sections:
-            for n, chunk in enumerate(_chunks(text), start=1):
+            chunks = _chunks(text)
+            for n, chunk in enumerate(chunks, start=1):
                 where = location or f"excerpt {n}"
-                if location and len(_chunks(text)) > 1:
+                if location and len(chunks) > 1:
                     where = f"{location}, excerpt {n}"
                 ids.append(f"{digest[:16]}:{len(ids)}")
                 docs.append(chunk)
-                metas.append({"source": f"{label}: {name}, {where}", "topic": "student upload"})
+                metas.append({"source": f"Your upload ({label}): {name}, {where}",
+                              "topic": "student upload"})
         ids, docs, metas = ids[:MAX_UPLOAD_EXCERPTS], docs[:MAX_UPLOAD_EXCERPTS], metas[:MAX_UPLOAD_EXCERPTS]
         if not docs:
             entry = {"name": name, "status": "error", "excerpts": 0,
@@ -276,7 +363,8 @@ def add_uploads(files, label: str) -> list:
                 if collection is None:
                     raise RuntimeError(corpus_status()["error"] or "search is unavailable")
                 collection.upsert(ids=ids, documents=docs, metadatas=metas)
-                entry = {"name": name, "status": "ok", "excerpts": len(docs), "error": None}
+                entry = {"name": name, "status": "ok", "excerpts": len(docs), "error": None,
+                         "ids": ids, "label": label}
             except Exception as exc:
                 results.append({"name": name, "status": "error", "excerpts": 0,
                                 "error": f"Could not add {name}: {exc}"})
@@ -291,7 +379,11 @@ def add_uploads(files, label: str) -> list:
 # ---------------------------------------------------------------------------
 def corpus_status_ui() -> None:
     """One line saying whether the course materials are loaded (Course Materials page)."""
-    status = corpus_status()
+    if is_ready():
+        status = corpus_status()
+    else:
+        with st.spinner("Loading course materials..."):
+            status = corpus_status()
     if status["status"] != "ok":
         st.warning(f"Course materials are unavailable: {status['error']}")
         return
@@ -301,12 +393,18 @@ def corpus_status_ui() -> None:
 
 
 def uploads_ui(files, label: str) -> None:
-    """Index uploaded files and report what was added (Course Materials page)."""
+    """Index new uploads, then list this session's materials with Remove buttons."""
     for entry in add_uploads(files, label):
-        if entry["status"] == "ok":
-            st.caption(f"Added to your materials: {entry['name']} ({entry['excerpts']} excerpts)")
-        elif entry["status"] == "error":
+        if entry["status"] == "error":
             st.warning(entry["error"])
+    added = {d: e for d, e in _uploads_state()["files"].items() if e["status"] == "ok"}
+    if added:
+        st.markdown("**Your materials**")
+        for digest, entry in added.items():
+            with st.container(horizontal=True, vertical_alignment="center"):
+                st.caption(f"{entry['name']} · {entry.get('label', '')} · {entry['excerpts']} excerpts")
+                st.button("Remove", key=f"remove_upload_{digest[:16]}", on_click=remove_upload,
+                          args=(digest,))
 
 
 def show_sources(hits) -> None:

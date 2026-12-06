@@ -1,5 +1,5 @@
 # Owner: Jamie Sterling
-# TODO: audio input/output and explanations of uploaded or course images.
+# Audio input/output, chart input and example charts for the coach, and explanations of uploaded or course images.
 
 from __future__ import annotations
 import base64
@@ -288,7 +288,6 @@ def analyze_chart_upload(file_bytes: bytes, filename: str, mime_type: str | None
     Input:  the same arguments as review_agent.analyze_evidence.
     Output: the EVIDENCE CONTRACT dict from review_agent.py, plus "file_key".
             Errors come back as status "error" (analyze_evidence never raises)."""
-                           
     result = analyze_evidence(file_bytes, filename, mime_type, client=client, model=model)
     result["file_key"] = file_key(file_bytes) if file_bytes else None
     return result
@@ -1306,7 +1305,7 @@ def describe_course_image(file_bytes: bytes, filename: str, mime_type: str | Non
         file_bytes:   raw bytes of the upload (uploaded_file.getvalue()).
         filename:     original file name; its extension decides the file type.
         mime_type:    optional MIME type (uploaded_file.type).
-        source_label: where it came from, e.g. "Instructor materials".
+        source_label: where it came from, e.g. "Personal notes".
         client:       optional OpenAI client (used by tests).
         model:        optional model override; defaults to get_model_name().
     Output: a dict with these keys (never raises)
@@ -1613,7 +1612,7 @@ def explain_course_files(files, source_label: str, key: str = "course_files") ->
     """Show an "Explain this image" button for every PNG, JPG, or PDF in a list of uploads.
     Input:
         files: the list from st.file_uploader(..., accept_multiple_files=True).
-        source_label: "Instructor materials" or "Personal notes" (shown to the coach).
+        source_label: "Personal notes" or "Other files" (shown to the coach).
         key:          widget key prefix.
     On click, the file is read with describe_course_image (once per file),
     explained by the coach, and shown with a Listen button. Each read image is

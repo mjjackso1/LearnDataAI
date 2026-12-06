@@ -2,9 +2,8 @@ import hashlib
 
 import streamlit as st
 
-
-from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
 import course_materials
+from coaching_agent import ASSIGNMENT_TYPES, MODES, coach
 from code_workspace import render_workspace
 from media import (chart_input, course_image_context, course_image_input, create_illustration,
                    explain_attachment, explain_course_files, listen_button, show_illustration,
@@ -15,6 +14,7 @@ from review_agent import (DEFAULT_RUBRIC, analyze_evidence, evaluate_interpretat
 # UI owner: Mera Singh. Backend integration points are marked below.
 
 st.set_page_config(page_title="LearnDataAI", layout="wide")
+course_materials.warm_up()  # start indexing the course materials in the background
 
 # Colors, radius, and the dark theme live in .streamlit/config.toml.
 # This CSS only adds what the theme cannot: typography and metric cards.
@@ -51,9 +51,9 @@ if page == "Overview":
     st.write("**Review Agent** — Submit a chart and your interpretation for evidence-based review.")
     st.write("**Coaching Agent** — Ask questions and receive guided hints.")
     st.write("**Code Workspace** — Run R and Python in notebook cells, with AI help for errors.")
-    st.write("**Course Materials** — Upload course images and get them explained.")
+    st.write("**Course Materials** — Add your own notes and files for the coach, and get course images explained.")
 
-# Mack Jackson and Latonya Smith: connect review_agent.py here.
+# Mack Jackson and Latonya Smith: review_agent.py (evidence analysis and interpretation review).
 elif page == "Review Agent":
     st.markdown('<p class="small-label">Workspace / Review</p>', unsafe_allow_html=True)
     st.title("Review Agent")
@@ -62,7 +62,7 @@ elif page == "Review Agent":
     with left:
         file = st.file_uploader("Chart or R output", type=["png", "jpg", "jpeg", "pdf"])
         if file and file.type.startswith("image/"):
-            st.image(file, caption=file.name, use_container_width=True)
+            st.image(file, caption=file.name, width="stretch")
         elif file:
             st.caption(f"Selected: {file.name}")
     with right:
@@ -70,7 +70,7 @@ elif page == "Review Agent":
         voice_input("review_interpretation", label="Record your interpretation")
         interpretation = st.text_area("Your interpretation", height=190, key="review_interpretation",
                                       placeholder="Describe the pattern, labels, and evidence...")
-        if st.button("Submit for review", type="primary", use_container_width=True):
+        if st.button("Submit for review", type="primary", width="stretch"):
             if not file or not interpretation.strip():
                 st.warning("Add a chart and an interpretation first.")
             else:
@@ -88,7 +88,7 @@ elif page == "Review Agent":
                     with st.spinner("Reviewing your interpretation..."):
                         review = evaluate_interpretation(cached, interpretation,
                                                          DEFAULT_RUBRIC, assignment)
-                    review["file_key"] = file_key
+                    review["file_key"], review["assignment"] = file_key, assignment
                     st.session_state["review_evaluation"] = review
 
     # Mack: show the extracted evidence for the current upload.
@@ -136,13 +136,14 @@ elif page == "Review Agent":
                         st.markdown(f"- {verdict_labels[claim['verdict']]}: *{claim['claim']}*  \n"
                                     f"  {claim['reason']}")
 
+                graded = review.get("assignment") == "Graded work"  # graded work gets hints, not answers
                 if rv["misconceptions"]:
-                    st.markdown("**Misconceptions and corrections**")
+                    st.markdown("**Things to rethink**" if graded else "**Misconceptions and corrections**")
                     for item in rv["misconceptions"]:
                         st.warning(f"**{item['misconception']}**\n\n{item['correction']}")
 
                 if rv["omissions"]:
-                    st.markdown("**What you missed**")
+                    st.markdown("**Look again at**" if graded else "**What you missed**")
                     for item in rv["omissions"]:
                         st.markdown(f"- **{item['what_was_missed']}**: {item['why_it_matters']}")
 
@@ -173,20 +174,24 @@ elif page == "Coaching Agent":
         review = None
 
     ask, explain = st.columns(2)
-    if ask.button("Ask coach", type="primary", use_container_width=True):
+    if ask.button("Ask coach", type="primary", width="stretch"):
         if not question.strip():
             st.warning("Enter a question first.")
         else:
             with st.spinner("The coach is thinking..."):
                 hits = course_materials.retrieve(question)  # RAG: course corpus + student uploads
+                context = (([course_image_context(course_image)] if course_image else [])
+                           + course_materials.as_course_context(hits))
                 answer = coach(question, mode, assignment, evidence_result=evidence,
-                               review_result=review,
-                               course_context=([course_image_context(course_image)] if course_image else [])
-                               + course_materials.as_course_context(hits) or None)
+                               review_result=review, course_context=context or None,
+                               history=st.session_state.get("coach_history"))
             answer["request"], answer["sources"] = question, hits
+            if answer["status"] == "ok":  # remembered so follow-up questions make sense
+                st.session_state.setdefault("coach_history", []).append(
+                    {"question": question, "answer": answer["response"]})
             st.session_state["coach_answer"] = answer
             st.session_state.pop("coach_illustration", None)
-    if explain.button("Explain my chart / course image", use_container_width=True,
+    if explain.button("Explain my chart / course image", width="stretch",
                       disabled=not (evidence or course_image)):
         with st.spinner("The coach is explaining..."):
             answer = explain_attachment(evidence, course_image, assignment_type=assignment,
@@ -204,6 +209,14 @@ elif page == "Coaching Agent":
             st.markdown(answer["response"])
             listen_button(answer["response"], key="coach_answer")
             course_materials.show_sources(answer.get("sources"))
+            if st.session_state.get("coach_history"):
+                with st.container(horizontal=True, vertical_alignment="center"):
+                    st.caption("The coach remembers your last few questions, so you can ask follow-ups.")
+                    if st.button("Start over", key="coach_start_over"):
+                        st.session_state.pop("coach_history", None)
+                        st.session_state.pop("coach_answer", None)
+                        st.session_state.pop("coach_illustration", None)
+                        st.rerun()
             # Jamie: example chart, created once per answer.
             if "coach_illustration" not in st.session_state:
                 with st.spinner("Drawing an example chart..."):
@@ -227,11 +240,12 @@ elif page == "Course Materials":
     st.title("Course Materials")
     st.caption("Add your own files for the Coaching Agent to use alongside the course materials.")
     course_materials.corpus_status_ui()
-    source = st.radio("Material type", ["Instructor materials", "Personal notes"], horizontal=True)
+    source = st.radio("Material type", ["Personal notes", "Other files"], horizontal=True)
     files = st.file_uploader("Upload materials", type=["pdf", "txt", "docx", "pptx", "png", "jpg"],
                              accept_multiple_files=True)
     if files:
         # Jamie: explain course images; read images become available on the coach page.
         explain_course_files(files, source)
-        course_materials.uploads_ui(files, source)
+    course_materials.uploads_ui(files, source)  # indexes new files; lists them with Remove buttons
+    if files:
         st.info("Your files are kept for this session only, and only you can search them.")

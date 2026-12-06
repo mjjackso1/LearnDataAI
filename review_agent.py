@@ -580,7 +580,8 @@ def evidence_to_text(result: dict) -> str:
 
 import re
 
-# Placeholder rubric used until instructor rubrics come from Course Materials.
+# Rubric for one chart interpretation. (The course grading criteria score whole assignments
+# on a 0-3 scale, so they are not used here.)
 DEFAULT_RUBRIC = [
     {"criterion": "Describes the main pattern",
      "description": "States the direction, strength, and shape of the main trend."},
@@ -724,6 +725,23 @@ Confidence:
 """
 
 
+GRADED_WORK = "Graded work"  # Must match coaching_agent.ASSIGNMENT_TYPES.
+
+# Added to the system prompt for graded work, so the review guides the student without giving
+# away the answer, matching the Coaching Agent (hints only) and the course's AI-use policy.
+GRADED_WORK_RULES = """
+GRADED WORK: this interpretation is for a graded assignment. Help the student check their own
+work, but never give them the answer:
+- Still give each claim a verdict, so the student knows which claims to re-check.
+- correction: a guiding question or hint that points to the part of the chart or output to look
+  at again. Never state the correct value, trend, or conclusion.
+- Omissions: what_was_missed names only the area to look at again (for example "the points at
+  the far right of the chart"), and why_it_matters is a hint, not the finding itself.
+- Feedback: say what to re-check and why, without stating the correct interpretation. Never
+  write or rewrite any part of the interpretation for the student.
+"""
+
+
 def _rubric_to_text(rubric) -> str:
     """Turn a rubric (string, list, or dict) into plain text for the prompt.
 
@@ -774,7 +792,8 @@ def build_evaluation_messages(result: dict, interpretation: str, rubric=None,
         "",
         "Review the interpretation according to the schema.",
     ]
-    return [{"role": "system", "content": EVALUATION_SYSTEM_PROMPT},
+    system = EVALUATION_SYSTEM_PROMPT + (GRADED_WORK_RULES if assignment_type == GRADED_WORK else "")
+    return [{"role": "system", "content": system},
             {"role": "user", "content": "\n".join(parts)}]
 
 
@@ -791,7 +810,8 @@ def evaluate_interpretation(result: dict, interpretation: str, rubric=None,
         result:          the dictionary returned by analyze_evidence.
         interpretation:  the student's written interpretation.
         rubric:          the instructor rubric (string, list, or dict), optional.
-        assignment_type: e.g. "scatterplot" or "regression output", optional.
+        assignment_type: "Practice" or "Graded work", optional. Graded work gets hints
+                         instead of corrections (see GRADED_WORK_RULES).
         client:          optional OpenAI client (used by tests).
         model:           optional model override; defaults to get_model_name().
     Output:

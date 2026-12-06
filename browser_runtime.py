@@ -193,7 +193,7 @@ async function conditionMessage(condition) {
   }
 }
 
-// Returns what Rscript would have printed, for code_workspace.run_r to turn into outputs.
+// Returns R's printed output, warnings/errors, and plots, for code_workspace.run_r to turn into outputs.
 async function runR(rt, job, init) {
   const webR = await getWebR(rt, init);
   const shelter = await new webR.Shelter();

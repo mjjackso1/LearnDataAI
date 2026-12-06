@@ -7,6 +7,7 @@ from review_agent import DEFAULT_RUBRIC, evidence_to_text, get_model_name, get_o
 MODES = ["Guided hint", "Written explanation", "Practice question"]
 ASSIGNMENT_TYPES = ["Practice", "Graded work"]
 MAX_COMPLETION_TOKENS = 4000  #To include reasoning tokens on reasoning models
+MAX_HISTORY_TURNS = 3  # earlier questions and answers sent along, so follow-ups make sense
 
 #------COACHING CONTRACT-------
 SYSTEM_PROMPT = """You are the Coaching Agent in LearnDataAI, a learning assistant for an
@@ -86,7 +87,7 @@ def course_context_to_text(course_context) -> str:
 
 
 def build_messages(question: str, mode: str, assignment_type: str, evidence_result=None,
-                   review_result=None, rubric=None, course_context=None) -> list:
+                   review_result=None, rubric=None, course_context=None, history=None) -> list:
     evidence = (evidence_to_text(evidence_result)
                 if evidence_result and evidence_result.get("status") == "ok"
                 else "No chart or R output has been analyzed.")
@@ -99,8 +100,15 @@ def build_messages(question: str, mode: str, assignment_type: str, evidence_resu
         f"Rubric:\n{rubric_to_text(rubric)}\n\n"
         f"Course material:\n{course_context_to_text(course_context)}"
     )
-    return [{"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user}]
+    earlier = []
+    if history:  # tell the model the turns above are part of this conversation
+        user = ("This continues the conversation above. If the question refers to earlier "
+                "questions or answers, use them to understand it.\n\n" + user)
+    for turn in (history or [])[-MAX_HISTORY_TURNS:]:  # [{"question", "answer"}], oldest first
+        earlier += [{"role": "user", "content": str(turn.get("question", ""))},
+                    {"role": "assistant", "content": str(turn.get("answer", ""))}]
+    return ([{"role": "system", "content": SYSTEM_PROMPT}] + earlier
+            + [{"role": "user", "content": user}])
 
 
 def _error(message: str, mode: str, model: str) -> dict:
@@ -109,8 +117,11 @@ def _error(message: str, mode: str, model: str) -> dict:
 
 def coach(question: str, mode: str = "Guided hint", assignment_type: str = "Practice",
           evidence_result: dict | None = None, review_result: dict | None = None,
-          rubric=None, course_context=None, client=None, model: str | None = None) -> dict:
-    """Answer a student's question. See COACHING CONTRACT above.
+          rubric=None, course_context=None, client=None, model: str | None = None,
+          history=None) -> dict:
+    """Answer a student's question, following SYSTEM_PROMPT (the coaching contract above).
+    history: optional earlier turns [{"question", "answer"}], oldest first; the last
+    MAX_HISTORY_TURNS are sent so follow-up questions make sense.
 
     Never raises: a missing question, missing API key, or API failure is
     returned as status "error" with a message the app can show.
@@ -133,7 +144,7 @@ def coach(question: str, mode: str = "Guided hint", assignment_type: str = "Prac
         response = client.chat.completions.create(
             model=model,
             messages=build_messages(question, mode, assignment_type, evidence_result,
-                                    review_result, rubric, course_context),
+                                    review_result, rubric, course_context, history),
             max_completion_tokens=MAX_COMPLETION_TOKENS,
         )
     except Exception as exc:  # Network, auth, rate limit, or model errors.

@@ -9,6 +9,7 @@ Live app: https://learndataai.streamlit.app
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
+python -m pytest tests   # optional: unit tests (pip install pytest)
 ```
 
 The Review Agent, Coaching Agent, voice features, and image explanations need an OpenAI API key (see below). The Overview page and code cells in the Code Workspace run without one; the workspace's AI features need it.
@@ -19,13 +20,13 @@ Code Workspace cells run in the student's browser, so the server needs neither R
 
 | File | Owner | Due | Status |
 | --- | --- | --- | --- |
-| app.py | Mera Singh | Nov 30 | UI complete; all pages connected except course material storage |
+| app.py | Mera Singh | Nov 30 | UI complete; all pages connected |
 | code_workspace.py, browser_runtime.py | Corinthian Ewesuedo | Nov 30 | R and Python notebook implemented and connected; cells run in the browser |
 | review_agent.py | Mack Jackson and Latonya Smith | Dec 1 | Evidence analysis and interpretation evaluation implemented |
 | coaching_agent.py | Lakeitha Beal | Dec 1 | Implemented and connected |
 | media.py | Jamie Sterling | Dec 2 | Implemented and connected |
-| course_materials.py | Shared coordination | Dec 2 | Course corpus search (RAG with ChromaDB) and student uploads implemented |
-| tests/README.md | All members | Dec 4 | Not started |
+| course_materials.py | Shared coordination | Dec 2 | Course corpus retrieval (RAG with ChromaDB) and student uploads implemented |
+| tests/ | All members | Dec 4 | Unit tests for the parts that run without OpenAI (see `tests/README.md`) |
 
 ## OpenAI API key
 
@@ -59,7 +60,8 @@ The student uploads a chart or R output (PNG, JPG, JPEG, or PDF), writes an inte
 - Splits the interpretation into claims and labels each one supported, contradicted, cannot be verified, or not shown in the file.
 - Lists misconceptions with corrections and important points the student missed, rates each rubric criterion, and writes feedback addressed to the student.
 - Claims that depend on unreadable parts of the file are never marked wrong. Review confidence is never higher than the evidence confidence.
-- Uses `DEFAULT_RUBRIC` until instructor rubrics come from Course Materials.
+- Uses `DEFAULT_RUBRIC` (main pattern, accurate use of evidence, unusual features, appropriate conclusions). The course's grading criteria score whole assignments on a 0-3 scale, so they are not used as the rubric for a single interpretation.
+- **Graded work**: the review still says which claims to re-check, but corrections, missed points, and feedback are hints that point to the part of the file to look at again, without stating the answer (matching the Coaching Agent).
 
 Students can also record their interpretation with the microphone instead of typing it (it is transcribed into the box for them to check), and select **Listen** to hear the feedback read aloud.
 
@@ -80,6 +82,7 @@ The student asks a question (typed or recorded), picks a response format and ass
 - **Explain my chart / course image** asks the coach to explain the attachments directly, without a typed question.
 - Answers come with a **Listen** button and, when it helps, an example chart drawn with matplotlib. Example charts are off for graded work so they cannot give away an answer.
 - The coach answers only from the evidence and material it is given and never states details the evidence lists as unreadable.
+- **Follow-ups**: the coach remembers the last 3 questions and answers in the session, so students can ask follow-up questions. **Start over** clears them.
 
 ## Media (`media.py`)
 
@@ -87,7 +90,7 @@ Shared audio and image features used by the agent pages. Every function returns 
 
 | Feature | Functions | Notes |
 | --- | --- | --- |
-| Speech-to-text | `transcribe_audio`, `voice_input` | Microphone recorder (Streamlit 1.40+), falls back to an audio file upload. Max 25 MB. |
+| Speech-to-text | `transcribe_audio`, `voice_input` | Microphone recorder, falls back to an audio file upload. Max 25 MB. |
 | Text-to-speech | `synthesize_speech`, `listen_button` | Cleans up Markdown before reading. Long answers are cut at 4,096 characters. |
 | Chart input for the coach | `analyze_chart_upload`, `chart_input` | Reuses `analyze_evidence`; results are cached per file. |
 | Example charts | `create_illustration`, `show_illustration` | The model picks a chart template and labels; the chart is drawn locally from synthetic data. Labels that match the student's own file are replaced so the example does not reproduce their chart. |
@@ -116,13 +119,25 @@ The course materials (lectures, homework, labs, worked examples, syllabus, gradi
 
 `course_materials.py` handles retrieval:
 
-- **Indexing**: the first time course materials are needed, the app decrypts the file in memory, embeds each excerpt with OpenAI `text-embedding-3-small`, and stores them in an in-memory ChromaDB collection. This takes about 10 seconds and happens once per server start. Nothing decrypted is written to disk.
+- **Indexing**: when the server starts, the app decrypts the file in memory in the background, embeds each excerpt with OpenAI `text-embedding-3-small`, and stores them in an in-memory ChromaDB collection. This takes about 10 seconds, once per server start. Nothing decrypted is written to disk. If it fails (a missing secret, an OpenAI outage), it is retried a minute later.
 - **Coaching Agent**: each question retrieves the 4 most related excerpts (cosine distance 0.65 or less; title-only slides are skipped) and passes them to the coach, which cites them in a "Source:" line. **Course materials used** under the answer lists the excerpts.
 - **Course Materials page**: shows whether the corpus is loaded.
-- **Student uploads**: PDF, Word, PowerPoint, and text files uploaded on the Course Materials page are split into excerpts and indexed in a separate collection for that session only, labeled with the material type the student picked (for example "Personal notes: notes.pdf, page 2"). Other students cannot retrieve them, and they are gone when the session ends. Images (and PDFs) also get **Explain this image**.
+- **Student uploads**: PDF, Word, PowerPoint, and text files uploaded on the Course Materials page are split into excerpts and indexed in a separate collection for that session only, labeled as the student's own (for example "Your upload (Personal notes): notes.pdf, page 2"). They appear under **Your materials** with a **Remove** button. Other students cannot retrieve them, and they are deleted when the session ends or after 2 hours unused. Images (and PDFs) also get **Explain this image**.
 
 The app is public, so anyone with the link can see course excerpts through the Coaching Agent's answers.
 
+**Updating the corpus**: build the new `course_corpus.jsonl` (one JSON object per line with `id`, `source`, `topic`, and `text`), encrypt it with the same key, and commit only the encrypted file. Restart the app afterward so it re-indexes.
+
+```python
+import tomllib
+from cryptography.fernet import Fernet
+key = tomllib.load(open(".streamlit/secrets.toml", "rb"))["COURSE_CORPUS_KEY"]
+with open("course_corpus.jsonl", "rb") as f:
+    encrypted = Fernet(key.encode()).encrypt(f.read())
+open("course_corpus.jsonl.enc", "wb").write(encrypted)
+# Then delete course_corpus.jsonl; never commit the decrypted file.
+```
+
 ## Schedule
 
-Final integration and presentation: December 6.
+Final integration and presentation: December 6, 2026.

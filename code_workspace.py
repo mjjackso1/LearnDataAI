@@ -2,15 +2,10 @@
 #Code Workspace page. Cells run in the student's browser (browser_runtime.py), never on the server,
 #so student code cannot read the API key.
 import ast
-import base64
 import contextlib
-import glob
 import io
 import os
-import shutil
-import subprocess
 import sys
-import tempfile
 import traceback
 import uuid
 import streamlit as st
@@ -52,7 +47,9 @@ def _api_key(provider):
 
 
 def ask(prompt, system="You are a helpful assistant.", max_tokens=1024, history=None):
-    """Call the selected LLM. Usable inside any cell: `ask("Summarize df.describe()")`."""
+    """Call the selected LLM (runs on the server, which holds the key). Used for error
+    suggestions and the AI cell assistant, and to answer `ask("...")` calls that Python cells
+    make in the browser (browser_runtime.py forwards them here)."""
     provider = st.session_state.get("provider", "OpenAI")
     model = st.session_state.get("model") or PROVIDERS[provider]["model"]
     key = _api_key(provider)
@@ -71,8 +68,10 @@ def ask(prompt, system="You are a helpful assistant.", max_tokens=1024, history=
 
 
 
-#We are finally building a mini Jupypter Notebook kernel inside the application.
-#First, we define a function that creates a fresh execution environment, or namespace. 
+#We are finally building a mini Jupyter Notebook kernel inside the application.
+#fresh_namespace and run_code run in the student's browser: browser_runtime.py sends their source to
+#Pyodide (Python in the browser), where ask() forwards questions back to the server.
+#First, we define a function that creates a fresh execution environment, or namespace.
 #This function returns a dictionary that will be used as the global namespace when executing the user code, meaning
 #that this code being executed will have access to the variables and functions defined in this namespace.
 def fresh_namespace():
@@ -136,6 +135,15 @@ Provide:
     return outputs
     
 
+#run_code above converts the source code into an Abstract Syntax Tree, initializing a variable to store the last expression,
+#and then checking whether the last statement was an expression. Then it removes the final expression from the AST and saves it separately.
+#However, once the last expression is extracted, we want to evaluate it returning the final answer, which is what mimics the Jupyter behavior where the last expression is displayed automatically.
+#Then we check whether anything was printed and store it, and if the last expression produced something, we also store the answer. 
+#Furthermore, we check whether matplotlib was imported, getting the module, looping through all open figures, create an in-memory binary buffer with io.BytesIO, and save the plot as a PNG image accordingly.
+#We can then add image bytes to outputs and close figures to prevent memory leaks
+#Additionally, if anything crashes during execution or we have an undefined variable, the block still runs, and if anything is printed before the crash, we preserve the printed output, store the full stack trace, and still return outputs.
+
+
 #R cells run in webR, R compiled for the browser (see browser_runtime.py). It keeps one R session
 #per notebook, so variables and loaded packages carry over between cells until Restart kernel.
 #The browser sends back what R printed (stdout and stderr), whether the cell failed, and any plots;
@@ -149,8 +157,6 @@ ask <- function(...) {
   stop("ask() is not available in R cells. Use ask() in a Python cell instead.", call. = FALSE)
 }
 '''
-
-BASE_PKGS = 'c("stats", "graphics", "grDevices", "utils", "datasets", "methods", "base")'
 
 
 def run_r(src, proc):
@@ -192,34 +198,16 @@ Provide:
     return outputs
 
 
-#The exeception above converts the source code into an Abstract Syntax Tree, initializing a variable to store the last expression,
-#and then checking whether the last statement was an expression. Then it removes the final expression from the AST and saves it separately.
-#However, once the last expression is extracted, we want to evaluate it returning the final answer, which is what mimics the Jupyter behavior where the last expression is displayed automatically.
-#Then we check whether anything was printed and store it, and if the last expression produced something, we also store the answer. 
-#Futhermore, we check whether matplotlib was imported, getting the module, looping through all open figures, create an in-memory binary buffer with io.BytesIO, and save the plot as a PNG image accordingly.
-#We can then add image bytes to outputs and close figures to prevent memory leaks
-#Additionally, if anything crashes during execution or we have an undefined variable, the block still runsand if anyting is printed before the crash, we preserve the printed output, store the full stack trace, and still return outputs.
-
-
-#Here, we are managing the notebook-like interface in Streamlit. This was much easier than purchasing the DeepNote Notebook API. Much cheaper option
-#and less expensive.
+#Here, we are managing the notebook-like interface in Streamlit. This was much easier and cheaper than
+#purchasing the DeepNote Notebook API.
 
 #We can initialize the notebook state, checking whether this is the first time the user has opened the app.
-#Then we create a fresh execution namespace. This becomes the notebook kernel where all variables created by user code lie.
-#We then create an empty list to store notebook cells and store the execution count: In [1] for example
+#Python and R variables live in the browser (browser_runtime.py), so the server only keeps the cells.
+#We create an empty list to store notebook cells and store the execution count: In [1] for example
 def init_state():
-    if "ns" not in st.session_state:
-        st.session_state.ns = fresh_namespace()
+    if "cells" not in st.session_state:
         st.session_state.cells = []
         st.session_state.counter = 0
-        st.session_state.r_dir = None #scratch folder for the R kernel
-
-def get_r_dir():
-    if st.session_state.r_dir is None:
-        st.session_state.r_dir = tempfile.mkdtemp(
-            prefix="llm_notebook_r"
-        )
-    return st.session_state.r_dir
 
 
 #In this function we have three parameters: kind, which is for the code, the source, which is the initial content, and index, which is the insertion position
@@ -281,7 +269,7 @@ def notebook_context(max_chars=6000):
                 parts.append(f"[output]\n{repr(data)[:800]}")
     return "\n\n".join(parts)[-max_chars:] #Finally, we join all notebook content into one string
 
-#This is the part that finally adds the AI genearted cell feature and the export to Jupyter feature
+#This is the part that finally adds the AI generated cell feature and the export to Jupyter feature
 
 #so, first we define a function that asks the LLM to create a new notebook cell automatically
 def generate_cell():
@@ -374,7 +362,7 @@ Output only code.
     except Exception as e:
         st.session_state.gen_error = str(e)
 #And here we convert the notebook into a real Jupyter notebook file or format
-#Loading Jupyter noteboook library, importing notebook constructors used to build notebook structure
+#Loading Jupyter notebook library, importing notebook constructors used to build notebook structure
 def to_ipynb():
     import nbformat
     from nbformat.v4 import new_code_cell, new_markdown_cell, new_notebook
@@ -396,7 +384,7 @@ def render_output(kind, data): #receives an output generated by run_code and dec
     if kind == "text": #handles printed output
         st.code(data, language=None)
     elif kind == "error":
-        st.code(data, language="pytb")#displays output in a code block
+        st.code(data, language="pytb" if data.startswith("Traceback") else None)#displays output in a code block
     elif kind == "image": #handles image output and displays it within the block
         st.image(data)
     elif kind == "value": #returns values.
@@ -419,7 +407,7 @@ def render_workspace():
     #Sidebar formatting (drawn under app.py's navigation)
     with st.sidebar:
         st.header("Notebook")
-        provider = st.selectbox("Provider", list(PROVIDERS), key="provider")
+        provider = "OpenAI"  #the only provider; ask() reads st.session_state.provider, defaulting to OpenAI
         models = PROVIDERS[provider]["models"]
         default = get_model_name() if get_model_name() in models else models[0]  #the app-wide model
         st.selectbox("Model", models, index=models.index(default), key="model")
@@ -430,16 +418,16 @@ def render_workspace():
         st.selectbox("Language of the new cell", ["r", "python"], key="gen_lang",
                      format_func=lambda k: LANGS[k])
         st.text_area("Describe the cell you want", key="gen_request", height=100)
-        st.button("Generate cell", on_click=generate_cell, use_container_width=True)
+        st.button("Generate cell", on_click=generate_cell, width="stretch")
         if st.session_state.get("gen_error"):
             st.error(st.session_state.gen_error)
 
         st.divider()
-        st.button("Run all", on_click=run_all, use_container_width=True)
-        st.button("Restart kernel", on_click=reset_kernel, use_container_width=True)
+        st.button("Run all", on_click=run_all, width="stretch")
+        st.button("Restart kernel", on_click=reset_kernel, width="stretch")
         try:
             st.download_button(
-                "Download .ipynb", to_ipynb(), "notebook.ipynb", use_container_width=True
+                "Download .ipynb", to_ipynb(), "notebook.ipynb", width="stretch"
             )
         except ImportError:
             st.caption("pip install nbformat to enable .ipynb export")
@@ -454,23 +442,23 @@ def render_workspace():
         cid = cell["id"]
         with st.container(border=True): #creating a container or border box for each cell
             label = f"In [{cell['n']}]" if cell["n"] else "In [ ]" #Jupyter stype labels In[]
-            left, mid = st.columns([2, 10]) #two column layout
-            left.caption(f"{label} · {LANGS[cell['type']]}" if cell["type"] != "markdown" else "Markdown")
+            st.caption(f"{label} · {LANGS[cell['type']]}" if cell["type"] != "markdown" else "Markdown")
 
             st.text_area(
                 "cell", key=f"src_{cid}", label_visibility="collapsed",
                 height=max(100, 24 * (get_src(cell).count("\n") + 2)),
             )
             #control buttons for the cells ie. run, delete, and the language picker for this cell
-            b = st.columns([1, 1, 1, 1, 2, 4])
-            b[0].button("Run", key=f"run_{cid}", on_click=run_cell, args=(cell,))
-            b[1].button("↑", key=f"up_{cid}", on_click=move_cell, args=(i, -1))
-            b[2].button("↓", key=f"dn_{cid}", on_click=move_cell, args=(i, 1))
-            b[3].button("Del", key=f"del_{cid}", on_click=delete_cell, args=(i,))
-            cell["type"] = b[4].selectbox(  #switching a cell between Python, R and Markdown
-                "Language", list(LANGS), index=list(LANGS).index(cell["type"]),
-                format_func=lambda k: LANGS[k], key=f"lang_{cid}", label_visibility="collapsed",
-            )
+            with st.container(horizontal=True, vertical_alignment="center"):  #one row, even on phones
+                st.button("Run", key=f"run_{cid}", on_click=run_cell, args=(cell,))
+                st.button("↑", key=f"up_{cid}", on_click=move_cell, args=(i, -1))
+                st.button("↓", key=f"dn_{cid}", on_click=move_cell, args=(i, 1))
+                st.button("Del", key=f"del_{cid}", on_click=delete_cell, args=(i,))
+                cell["type"] = st.selectbox(  #switching a cell between Python, R and Markdown
+                    "Language", list(LANGS), index=list(LANGS).index(cell["type"]),
+                    format_func=lambda k: LANGS[k], key=f"lang_{cid}", label_visibility="collapsed",
+                    width=140,
+                )
 
             if cell["type"] == "markdown":
                 st.markdown(get_src(cell))
@@ -479,8 +467,8 @@ def render_workspace():
             for kind, data in cell["outputs"]:
                 render_output(kind, data)
     #creating buttons at the bottom for creating a blank R cell, Python cell, or a markdown cell
-    c1, c2, c3, _ = st.columns([1, 1, 1.4, 5])
-    c1.button("+ R", on_click=add_cell, args=("r",))
-    c2.button("+ Python", on_click=add_cell, args=("python",))
-    c3.button("+ Markdown", on_click=add_cell, args=("markdown",))
+    with st.container(horizontal=True):
+        st.button("+ R", on_click=add_cell, args=("r",))
+        st.button("+ Python", on_click=add_cell, args=("python",))
+        st.button("+ Markdown", on_click=add_cell, args=("markdown",))
     browser_runtime.mount()  #status line; hands queued cells to the browser
